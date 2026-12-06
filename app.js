@@ -2,7 +2,7 @@
 (() => {
   "use strict";
 
-  const API = "https://fapi.xt.com/future/market/v1/public";
+  const API = "https://xt-chart-proxy.arman8256.workers.dev/future/market/v1/public";
   const WS_URL = "wss://fstream.xt.com/ws/market";
 
   const INTERVAL_MS = {
@@ -161,9 +161,6 @@
 
     return [];
   }
-
-  // درخواست GET بدون Content-Type ارسال می‌شود
-  // تا از ایجاد درخواست preflight غیرضروری جلوگیری شود.
 
   async function fetchKlines(
     symbol,
@@ -433,7 +430,6 @@
           break;
         }
 
-        // صفحه بعدی از قدیمی‌ترین کندل صفحه قبلی شروع می‌شود.
         endMs = oldestMs - 1;
         page += 1;
 

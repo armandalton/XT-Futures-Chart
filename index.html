@@ -1,304 +1,82 @@
+
 <!doctype html>
 <html lang="fa" dir="rtl">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b1220">
-
-  <title>XT Futures Chart</title>
-
-  <link rel="stylesheet" href="style.css">
-
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#0b1220">
+  <title>XT Futures Chart</title><link rel="stylesheet" href="style.css">
   <script src="https://unpkg.com/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js"></script>
 </head>
-
 <body>
-
-<header class="topbar">
-  <div class="brand">
-    <span class="brand-mark">XT</span>
-    <div>
-      <b>Futures Chart</b>
-      <small>XT USDT-M · Market workspace</small>
-    </div>
-  </div>
-
-  <div class="connection">
-    <i id="connectionDot"></i>
-    <span id="connectionText">در حال اتصال...</span>
-  </div>
-</header>
-
+<header class="topbar"><div class="brand"><span class="brand-mark">XT</span><div><b>Futures Chart</b><small>XT USDT-M · Market workspace</small></div></div><div class="connection"><i id="connectionDot"></i><span id="connectionText">در حال اتصال...</span></div></header>
 <main class="layout">
-
   <section class="toolbar panel">
-
-    <div class="control-group">
-      <label for="symbolSelect">ارز</label>
-
-      <select id="symbolSelect">
-        <option value="btc_usdt">BTC / USDT</option>
-        <option value="eth_usdt">ETH / USDT</option>
-        <option value="sol_usdt">SOL / USDT</option>
-        <option value="bnb_usdt">BNB / USDT</option>
-        <option value="xrp_usdt">XRP / USDT</option>
-        <option value="ada_usdt">ADA / USDT</option>
-      </select>
-    </div>
-
-    <div class="control-group">
-      <label for="intervalSelect">تایم‌فریم</label>
-
-      <select id="intervalSelect">
-        <option value="1m">1m</option>
-        <option value="5m" selected>5m</option>
-        <option value="15m">15m</option>
-        <option value="30m">30m</option>
-        <option value="1h">1h</option>
-        <option value="4h">4h</option>
-        <option value="1d">1D</option>
-      </select>
-    </div>
-
-    <button id="loadYearBtn" class="primary">
-      دریافت / تکمیل تاریخچه
-    </button>
-
-    <button id="fitBtn" class="secondary">
-      نمایش همه
-    </button>
-
-    <label class="ema-control">
-      <input id="emaToggle" type="checkbox">
-      EMA
-      <input id="emaPeriod" type="number" min="2" max="500" value="20" aria-label="دوره EMA">
-    </label>
-
-    <span class="hint" id="dataStatus">
-      هنوز داده‌ای دریافت نشده
-    </span>
-
+    <div class="control-group"><label for="symbolSelect">ارز</label><select id="symbolSelect"><option value="btc_usdt">BTC / USDT</option><option value="eth_usdt">ETH / USDT</option><option value="sol_usdt">SOL / USDT</option><option value="bnb_usdt">BNB / USDT</option><option value="xrp_usdt">XRP / USDT</option><option value="ada_usdt">ADA / USDT</option></select></div>
+    <div class="control-group"><label for="intervalSelect">تایم‌فریم</label><select id="intervalSelect"><option value="1m">1m</option><option value="5m" selected>5m</option><option value="15m">15m</option><option value="30m">30m</option><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1D</option></select></div>
+    <button id="loadYearBtn" class="primary">دریافت / تکمیل تاریخچه</button><button id="fitBtn" class="secondary">نمایش همه</button>
+    <label class="ema-control"><input id="emaToggle" type="checkbox"> EMA <input id="emaPeriod" type="number" min="2" max="500" value="20" aria-label="دوره EMA"></label>
+    <span class="hint" id="dataStatus">هنوز داده‌ای دریافت نشده</span>
   </section>
-
   <section class="market-strip">
-
-    <div class="market-name">
-      <strong id="symbolTitle">BTC / USDT</strong>
-      <small>XT Perpetual</small>
-    </div>
-
-    <div>
-      <small>آخرین قیمت</small>
-      <strong id="lastPrice">—</strong>
-    </div>
-
-    <div>
-      <small>تغییر ۲۴ ساعت</small>
-      <strong id="change24h">—</strong>
-    </div>
-
-    <div>
-      <small>بیشترین ۲۴ ساعت</small>
-      <strong id="high24h">—</strong>
-    </div>
-
-    <div>
-      <small>کمترین ۲۴ ساعت</small>
-      <strong id="low24h">—</strong>
-    </div>
-
-    <div>
-      <small>زمان آخرین داده</small>
-      <strong id="lastUpdate">—</strong>
-    </div>
-
+    <div class="market-name"><strong id="symbolTitle">BTC / USDT</strong><small>XT Perpetual</small></div>
+    <div><small>آخرین قیمت</small><strong id="lastPrice">—</strong></div><div><small>تغییر ۲۴ ساعت</small><strong id="change24h">—</strong></div><div><small>بیشترین ۲۴ ساعت</small><strong id="high24h">—</strong></div><div><small>کمترین ۲۴ ساعت</small><strong id="low24h">—</strong></div><div><small>زمان آخرین داده</small><strong id="lastUpdate">—</strong></div>
   </section>
-
   <section class="chart-panel panel">
-
-    <div class="chart-heading">
-      <div>
-        <b>نمودار قیمت</b>
-        <span id="chartSubtitle">داده مستقیم XT</span>
-      </div>
-
-      <div class="legend">
-        <span class="green-dot"></span>
-        صعودی
-        <span class="red-dot"></span>
-        نزولی
-      </div>
-    </div>
-
+    <div class="chart-heading"><div><b>نمودار قیمت</b><span id="chartSubtitle">داده مستقیم XT</span></div><div class="legend"><span class="green-dot"></span> صعودی <span class="red-dot"></span> نزولی</div></div>
     <div id="chart"></div>
-
-    <div class="chart-tools">
-      <button id="longMeasureBtn" class="measure-long">LONG</button>
-      <button id="shortMeasureBtn" class="measure-short">SHORT</button>
-    </div>
-
-    <div id="loadingOverlay" class="loading hidden">
-      در حال دریافت کندل‌ها از XT…
-    </div>
-
+    <div class="chart-tools"><button id="longMeasureBtn" class="measure-long">LONG</button><button id="shortMeasureBtn" class="measure-short">SHORT</button></div>
+    <div id="loadingOverlay" class="loading hidden">در حال دریافت کندل‌ها از XT…</div>
   </section>
-
   <section class="bottom-grid">
-
     <div class="panel tool-panel">
-
-      <div class="section-title">
-        <b>ابزار اندازه‌گیری پوزیشن</b>
-        <span>برای تعیین ورود، ابزار LONG یا SHORT را بزن و روی نمودار کلیک کن</span>
-      </div>
-
-      <div class="direction-tabs">
-        <button id="longBtn" class="active long">LONG</button>
-        <button id="shortBtn" class="short">SHORT</button>
-      </div>
-
-      <div class="risk-settings">
-
-        <label>
-          فاصله استاپ %
-          <input id="stopPercent" type="number" min="0.01" step="0.01" value="1.01">
-        </label>
-
-        <label>
-          تارگت (R)
-          <input id="targetMultiple" type="number" min="0.1" step="0.1" value="2">
-        </label>
-
-      </div>
-
-      <div class="fields">
-
-        <label>
-          ورود
-          <input id="entryInput" type="number" step="any" placeholder="قیمت ورود">
-        </label>
-
-        <label>
-          حد ضرر
-          <input id="stopInput" type="number" step="any" placeholder="حد ضرر">
-        </label>
-
-        <label>
-          حد سود
-          <input id="targetInput" type="number" step="any" placeholder="حد سود">
-        </label>
-
-      </div>
-
-      <div class="metrics">
-
-        <div>
-          <small>ریسک تا SL</small>
-          <b id="riskPct">—</b>
-        </div>
-
-        <div>
-          <small>سود تا TP</small>
-          <b id="rewardPct">—</b>
-        </div>
-
-        <div>
-          <small>ریسک به ریوارد</small>
-          <b id="rrValue">—</b>
-        </div>
-
-      </div>
-
-      <p class="note">
-        ابزار فقط سطح‌های ورود، حد ضرر و حد سود را نمایش می‌دهد و هیچ سفارشی در XT ثبت نمی‌کند.
-      </p>
-
+      <div class="section-title"><b>ابزار اندازه‌گیری پوزیشن</b><span>برای تعیین ورود، ابزار LONG یا SHORT را بزن و روی نمودار کلیک کن</span></div>
+      <div class="direction-tabs"><button id="longBtn" class="active long">LONG</button><button id="shortBtn" class="short">SHORT</button></div>
+      <div class="risk-settings"><label>فاصله استاپ %<input id="stopPercent" type="number" min="0.01" step="0.01" value="1.01"></label><label>تارگت (R)<input id="targetMultiple" type="number" min="0.1" step="0.1" value="2"></label></div>
+      <div class="fields"><label>ورود<input id="entryInput" type="number" step="any" placeholder="قیمت ورود"></label><label>حد ضرر<input id="stopInput" type="number" step="any" placeholder="حد ضرر"></label><label>حد سود<input id="targetInput" type="number" step="any" placeholder="حد سود"></label></div>
+      <div class="metrics"><div><small>ریسک تا SL</small><b id="riskPct">—</b></div><div><small>سود تا TP</small><b id="rewardPct">—</b></div><div><small>ریسک به ریوارد</small><b id="rrValue">—</b></div></div>
+      <p class="note">ابزار فقط سطح‌های ورود، حد ضرر و حد سود را نمایش می‌دهد و هیچ سفارشی در XT ثبت نمی‌کند.</p>
     </div>
-
     <div class="panel counter-panel">
+      <div class="section-title"><b>شمارنده نتایج معاملات</b><span>ذخیره خودکار در همین مرورگر</span></div>
+      <div class="counter-values"><div><small>مثبت / برد</small><strong id="winsCount">0</strong></div><div><small>منفی / باخت</small><strong id="lossesCount">0</strong></div><div><small>مجموع</small><strong id="totalCount">0</strong></div></div>
+      <div class="counter-buttons"><button id="winBtn" class="win-button">+ ثبت برد</button><button id="lossBtn" class="loss-button">− ثبت باخت</button></div>
+      <p class="note">با ثبت هر نتیجه، همان معامله در محاسبه سود مرکب نیز اضافه می‌شود.</p>
 
-      <div class="section-title">
-        <b>شمارنده نتایج معاملات</b>
-        <span>ذخیره خودکار در همین مرورگر</span>
-      </div>
-
-      <div class="counter-values">
-
-        <div>
-          <small>مثبت / برد</small>
-          <strong id="winsCount">0</strong>
+      <div class="compound-box">
+        <div class="section-title compound-heading"><b>ماشین‌حساب سود مرکب معاملات</b><span>ریسک هر مرحله بر اساس اکوییتی جدید</span></div>
+        <div class="compound-inputs">
+          <label>سرمایه اولیه ($)<input id="compoundCapital" type="number" min="0.01" step="0.01" value="200"></label>
+          <label>ریسک هر معامله (%)<input id="compoundRisk" type="number" min="0.01" max="100" step="0.1" value="3.5"></label>
+          <label>ریوارد (R)<input id="compoundRR" type="number" min="0.1" step="0.1" value="2"></label>
+          <label>فاصله استاپ (%)<input id="compoundStop" type="number" min="0.01" step="0.01" value="1.01"></label>
+          <label>کارمزد هر سمت (%)<input id="compoundFee" type="number" min="0" step="0.001" value="0.06"></label>
         </div>
-
-        <div>
-          <small>منفی / باخت</small>
-          <strong id="lossesCount">0</strong>
+        <div class="compound-summary">
+          <div><small>اکوییتی فعلی</small><strong id="compoundEquity">$200.00</strong></div>
+          <div><small>PnL خالص</small><strong id="compoundPnl">$0.00</strong></div>
+          <div><small>بازده کل</small><strong id="compoundReturn">0.00%</strong></div>
+          <div><small>بیشترین افت سرمایه</small><strong id="compoundDrawdown">0.00%</strong></div>
+          <div><small>ریسک معامله بعدی</small><strong id="compoundNextRisk">$7.00</strong></div>
         </div>
-
-        <div>
-          <small>مجموع</small>
-          <strong id="totalCount">0</strong>
+        <div class="compound-table-wrap">
+          <table class="compound-table">
+            <thead><tr><th>#</th><th>نتیجه</th><th>ریسک ($)</th><th>کارمزد ($)</th><th>PnL خالص ($)</th><th>اکوییتی ($)</th></tr></thead>
+            <tbody id="compoundRows"><tr><td colspan="6" class="empty-row">هنوز معامله‌ای در محاسبه ثبت نشده است.</td></tr></tbody>
+          </table>
         </div>
-
+        <div class="compound-footer">
+          <span id="compoundTradeCount">۰ معامله ثبت شده</span>
+          <button id="resetCompoundBtn" class="reset-button" type="button">پاک‌کردن معاملات محاسبه</button>
+        </div>
+        <p class="note">کارمزد با فرض باز و بسته شدن کامل پوزیشن و بر اساس حجم اسمی محاسبه می‌شود. اهرم روی PnL این مدل اثر مستقیم ندارد؛ حجم پوزیشن از مبلغ ریسک و فاصله استاپ به دست می‌آید. نتایج تخمینی‌اند و فاندینگ، اسلیپیج و لیکوییدیشن لحاظ نشده‌اند.</p>
       </div>
-
-      <div class="counter-buttons">
-        <button id="winBtn" class="win-button">+ مثبت</button>
-        <button id="lossBtn" class="loss-button">− منفی</button>
-      </div>
-
-      <p class="note">
-        شمارنده با بستن صفحه پاک نمی‌شود. اطلاعات در همین مرورگر ذخیره می‌شود.
-      </p>
-
     </div>
-
     <div class="panel sessions-panel">
-
-      <div class="section-title">
-        <b>سشن‌های معاملاتی</b>
-        <span>بر اساس ساعت محلی هر بازار</span>
-      </div>
-
-      <div class="session-list">
-
-        <div>
-          <i class="tokyo"></i>
-          <span>توکیو</span>
-          <b>09:00 – 15:00</b>
-          <small>Asia/Tokyo</small>
-        </div>
-
-        <div>
-          <i class="london"></i>
-          <span>لندن</span>
-          <b>08:00 – 16:30</b>
-          <small>Europe/London</small>
-        </div>
-
-        <div>
-          <i class="newyork"></i>
-          <span>نیویورک</span>
-          <b>09:30 – 16:00</b>
-          <small>America/New_York</small>
-        </div>
-
-      </div>
-
-      <p class="note">
-        نشانگر شروع و پایان سشن‌ها روی نمودار قرار می‌گیرد. ساعت تابستانی لندن و نیویورک لحاظ می‌شود.
-      </p>
-
+      <div class="section-title"><b>سشن‌های معاملاتی</b><span>بر اساس ساعت محلی هر بازار</span></div>
+      <div class="session-list"><div><i class="tokyo"></i><span>توکیو</span><b>09:00 – 15:00</b><small>Asia/Tokyo</small></div><div><i class="london"></i><span>لندن</span><b>08:00 – 16:30</b><small>Europe/London</small></div><div><i class="newyork"></i><span>نیویورک</span><b>09:30 – 16:00</b><small>America/New_York</small></div></div>
+      <p class="note">نشانگر شروع و پایان سشن‌ها روی نمودار قرار می‌گیرد. ساعت تابستانی لندن و نیویورک لحاظ می‌شود.</p>
     </div>
-
   </section>
-
-  <footer>
-    منبع داده: XT Futures API · فقط داده عمومی بازار · بدون API Key و بدون اجرای سفارش
-  </footer>
-
+  <footer>منبع داده: XT Futures API · فقط داده عمومی بازار · بدون API Key و بدون اجرای سفارش</footer>
 </main>
-
 <script src="app.js"></script>
-
-</body>
-</html>
+</body></html>

@@ -34,14 +34,63 @@ button:disabled{opacity:.5;cursor:wait}
 .up{color:var(--green)}
 .down{color:var(--red)}
 
-.chart-panel{position:relative;padding:14px}
+.chart-panel{position:relative;padding:14px;isolation:isolate}
 .chart-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
 .chart-heading span{display:inline-block}
 .legend{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px}
 .green-dot,.red-dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
 .red-dot{background:var(--red)}
-#chart{height:540px;width:100%}
-.loading{position:absolute;inset:60px 0 0;background:#0b1220b8;display:grid;place-items:center;color:#fff;font-weight:700;z-index:5}
+
+#chart{height:540px;width:100%;position:relative;z-index:1}
+
+/* نوار ابزار در جریان عادی صفحه است، نه روی نمودار */
+.chart-tools{
+  position:relative;
+  z-index:30;
+  display:flex;
+  flex-direction:row;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+  padding:10px 0 14px;
+  pointer-events:auto;
+}
+
+.chart-tools button{
+  position:relative;
+  z-index:31;
+  min-width:80px;
+  padding:10px 16px;
+  border:1px solid #ffffff22;
+  box-shadow:0 3px 12px #0006;
+  pointer-events:auto;
+  touch-action:manipulation;
+  cursor:pointer;
+}
+
+.measure-long,.win-button{background:#087f5b}
+.measure-short,.loss-button{background:#b93838}
+
+.chart-tools button.tool-active{
+  outline:3px solid #fff;
+  outline-offset:2px;
+  box-shadow:0 0 0 5px #20c99766,0 4px 15px #0009;
+  transform:scale(1.03);
+}
+
+.measure-help{color:var(--muted);font-size:11px}
+
+.loading{
+  position:absolute;
+  inset:60px 0 0;
+  background:#0b1220b8;
+  display:grid;
+  place-items:center;
+  color:#fff;
+  font-weight:700;
+  z-index:5;
+  pointer-events:none;
+}
 .hidden{display:none!important}
 
 .bottom-grid{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}
@@ -77,12 +126,6 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
 .ema-control input[type=checkbox]{width:15px;min-width:15px;height:15px;padding:0;accent-color:#f5c451}
 .ema-control input[type=number]{width:55px;min-width:55px;padding:5px;text-align:center}
 
-.chart-tools{position:absolute;z-index:4;top:72px;right:22px;display:flex;flex-direction:column;gap:7px}
-.chart-tools button{min-width:62px;padding:9px 10px;box-shadow:0 3px 12px #0006;border:1px solid #ffffff22}
-.measure-long,.win-button{background:#087f5b}
-.measure-short,.loss-button{background:#b93838}
-.chart-tools button.tool-active{outline:2px solid #fff;outline-offset:2px}
-
 .risk-settings{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
 .risk-settings .fixed-rule{display:inline-flex;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--muted);font-size:11px}
 
@@ -91,32 +134,6 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
 .counter-values strong{display:block;font-size:22px;margin-top:5px;font-variant-numeric:tabular-nums}
 .counter-buttons{display:flex;gap:8px;margin-top:12px}
 .counter-buttons button{flex:1}
-
-@media(max-width:850px){
-  .market-strip{grid-template-columns:repeat(3,1fr)}
-  .market-name{grid-column:span 3}
-  .bottom-grid{grid-template-columns:1fr}
-  #chart{height:430px}
-  .hint{width:100%;margin:0;padding:0}
-  .toolbar{align-items:stretch}
-  .control-group{flex:1}
-  .control-group select{width:100%}
-  .chart-tools{top:64px;right:16px}
-}
-
-@media(max-width:520px){
-  .topbar{padding:0 14px}
-  .layout{padding:10px}
-  .market-strip{grid-template-columns:repeat(2,1fr)}
-  .market-name{grid-column:span 2}
-  .fields{grid-template-columns:1fr}
-  .metrics b{font-size:13px}
-  .session-list>div{grid-template-columns:12px 1fr auto}
-  .session-list small{grid-column:2/4}
-  .risk-settings .fixed-rule{flex:1 1 180px}
-  .chart-tools{top:62px;right:12px}
-  .chart-tools button{min-width:54px;padding:8px 7px;font-size:11px}
-}
 
 /* Compound trading calculator */
 .compound-box{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
@@ -144,45 +161,36 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
 .reset-button{background:#344258;color:#dce5f2;font-size:11px;padding:8px 11px}
 
 @media(max-width:850px){
+  .market-strip{grid-template-columns:repeat(3,1fr)}
+  .market-name{grid-column:span 3}
+  .bottom-grid{grid-template-columns:1fr}
+  #chart{height:430px}
+  .hint{width:100%;margin:0;padding:0}
+  .toolbar{align-items:stretch}
+  .control-group{flex:1}
+  .control-group select{width:100%}
   .compound-inputs{grid-template-columns:repeat(3,minmax(0,1fr))}
   .compound-summary{grid-template-columns:repeat(3,1fr)}
 }
 
 @media(max-width:520px){
+  .topbar{padding:0 14px}
+  .layout{padding:10px}
+  .market-strip{grid-template-columns:repeat(2,1fr)}
+  .market-name{grid-column:span 2}
+  .fields{grid-template-columns:1fr}
+  .metrics b{font-size:13px}
+  .session-list>div{grid-template-columns:12px 1fr auto}
+  .session-list small{grid-column:2/4}
+  .risk-settings .fixed-rule{flex:1 1 180px}
+
+  .chart-tools{gap:8px}
+  .chart-tools button{min-width:70px;padding:9px 12px;font-size:12px}
+  .measure-help{width:100%;line-height:1.8}
+
   .compound-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .compound-summary{grid-template-columns:repeat(2,1fr)}
   .compound-summary strong{font-size:13px}
   .compound-heading{align-items:flex-start;gap:8px;flex-direction:column}
   .compound-footer{align-items:flex-start;flex-direction:column}
-}
-
-/* FIX: Keep LONG/SHORT measurement buttons clickable */
-.chart-panel {
-  position: relative;
-  isolation: isolate;
-}
-
-.chart-tools {
-  position: absolute;
-  z-index: 20 !important;
-  pointer-events: auto !important;
-}
-
-.chart-tools button {
-  position: relative;
-  z-index: 21;
-  pointer-events: auto !important;
-  touch-action: manipulation;
-}
-
-.loading {
-  z-index: 5;
-  pointer-events: none !important;
-}
-
-.chart-tools button.tool-active {
-  outline: 3px solid #ffffff !important;
-  outline-offset: 3px;
-  box-shadow: 0 0 0 5px #20c99766, 0 4px 15px #0009;
-  transform: scale(1.04);
 }

@@ -53,8 +53,8 @@
       </select>
     </div>
 
-    <button id="loadYearBtn" class="primary">دریافت / تکمیل تاریخچه</button>
-    <button id="fitBtn" class="secondary">نمایش همه</button>
+    <button id="loadYearBtn" class="primary" type="button">دریافت / تکمیل تاریخچه</button>
+    <button id="fitBtn" class="secondary" type="button">نمایش همه</button>
 
     <label class="ema-control">
       <input id="emaToggle" type="checkbox">
@@ -89,12 +89,14 @@
       </div>
     </div>
 
-    <div id="chart"></div>
-
+    <!-- دکمه‌ها خارج از محدوده بوم نمودار قرار گرفته‌اند -->
     <div class="chart-tools">
-      <button id="longMeasureBtn" class="measure-long">LONG</button>
-      <button id="shortMeasureBtn" class="measure-short">SHORT</button>
+      <button type="button" id="longMeasureBtn" class="measure-long">LONG</button>
+      <button type="button" id="shortMeasureBtn" class="measure-short">SHORT</button>
+      <span class="measure-help">ابزار را انتخاب کن، سپس روی کندل موردنظر بزن</span>
     </div>
+
+    <div id="chart"></div>
 
     <div id="loadingOverlay" class="loading hidden">در حال دریافت کندل‌ها از XT…</div>
   </section>
@@ -108,8 +110,8 @@
       </div>
 
       <div class="direction-tabs">
-        <button id="longBtn" class="active long">LONG</button>
-        <button id="shortBtn" class="short">SHORT</button>
+        <button id="longBtn" class="active long" type="button">LONG</button>
+        <button id="shortBtn" class="short" type="button">SHORT</button>
       </div>
 
       <div class="risk-settings">
@@ -147,8 +149,8 @@
       </div>
 
       <div class="counter-buttons">
-        <button id="winBtn" class="win-button">+ ثبت برد</button>
-        <button id="lossBtn" class="loss-button">− ثبت باخت</button>
+        <button id="winBtn" class="win-button" type="button">+ ثبت برد</button>
+        <button id="lossBtn" class="loss-button" type="button">− ثبت باخت</button>
       </div>
 
       <p class="note">با ثبت هر نتیجه، همان معامله در محاسبه سود مرکب نیز اضافه می‌شود.</p>

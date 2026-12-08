@@ -155,3 +155,34 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
   .compound-heading{align-items:flex-start;gap:8px;flex-direction:column}
   .compound-footer{align-items:flex-start;flex-direction:column}
 }
+
+/* FIX: Keep LONG/SHORT measurement buttons clickable */
+.chart-panel {
+  position: relative;
+  isolation: isolate;
+}
+
+.chart-tools {
+  position: absolute;
+  z-index: 20 !important;
+  pointer-events: auto !important;
+}
+
+.chart-tools button {
+  position: relative;
+  z-index: 21;
+  pointer-events: auto !important;
+  touch-action: manipulation;
+}
+
+.loading {
+  z-index: 5;
+  pointer-events: none !important;
+}
+
+.chart-tools button.tool-active {
+  outline: 3px solid #ffffff !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 5px #20c99766, 0 4px 15px #0009;
+  transform: scale(1.04);
+}

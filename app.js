@@ -1,3 +1,4 @@
+
 (() => {
   "use strict";
 
@@ -108,8 +109,6 @@
     return [...map.values()].sort((x,y)=>x.time-y.time);
   }
 
-  // Cache-first loading: display saved candles immediately, then request only
-  // the recent missing range. For a new/incomplete cache, fetch the missing year.
   async function loadOneYear(){
     if(state.loading)return;
     state.loading=true;showLoading(true);
@@ -122,7 +121,6 @@
       if(rows.length){state.candles=rows;renderCandles();$("dataStatus").textContent=`${rows.length.toLocaleString()} کندل از حافظه مرورگر؛ در حال بررسی داده‌های جدید…`;}
       else $("dataStatus").textContent="دریافت اولیه تاریخچه یک‌ساله از XT…";
 
-      // Recent update. Page backwards until it overlaps the latest saved candle.
       const cachedNewest=rows.length?rows[rows.length-1].time:0;
       let endMs=Date.now(),page=0,oldestSeen=Infinity;
       while(page<maxPages){
@@ -134,14 +132,13 @@
         oldestSeen=oldest;
         rows=mergeCandles(rows,sorted).filter(c=>c.time>=yearStart);
         state.candles=rows;
-        await writeCache(rows); // save every page, so interrupted downloads resume next time
+        await writeCache(rows);
         $("dataStatus").textContent=`به‌روزرسانی تاریخچه: ${rows.length.toLocaleString()} کندل · صفحه ${page+1}`;
         if((cachedNewest && oldest<=cachedNewest) || oldest<=yearStart || batch.length<1500)break;
         endMs=oldest*1000-1;page++;
         await new Promise(r=>setTimeout(r,180));
       }
 
-      // If the stored history does not reach one year back, fill the older gap.
       page=0;
       while(rows.length && rows[0].time>yearStart && page<maxPages){
         endMs=rows[0].time*1000-1;
@@ -224,7 +221,6 @@
     state.volumeSeries.update({time:last.time,value:last.volume,color:last.close>=last.open?"#20c99755":"#f0656555"});
     if($("emaToggle").checked){const k=2/(getEmaPeriod()+1);state.emaLast=state.emaLast==null?price:price*k+state.emaLast*(1-k);state.emaSeries.update({time:last.time,value:state.emaLast});}
     $("lastPrice").textContent=fmtPrice(price);$("lastUpdate").textContent=new Date(time*1000).toLocaleTimeString();updatePositionLines();
-    // Persist the latest candle without waiting for a full history refresh.
     clearTimeout(state.cacheSaveTimer);state.cacheSaveTimer=setTimeout(()=>writeCache(state.candles),1200);
   }
 
@@ -247,10 +243,67 @@
     }else{$("riskPct").textContent="—";$("rewardPct").textContent="—";$("rrValue").textContent="—";}
   }
   function setDirection(direction){state.direction=direction;$("longBtn").classList.toggle("active",direction==="long");$("shortBtn").classList.toggle("active",direction==="short");updatePositionLines();}
-  function measureAtPrice(entry){
-    const stopPct=Math.max(.01,Number($("stopPercent").value)||1.01),targetR=Math.max(.1,Number($("targetMultiple").value)||2);
-    const stopDistance=entry*stopPct/100,targetDistance=stopDistance*targetR,isLong=state.direction==="long";
-    $("entryInput").value=entry.toFixed(8);$("stopInput").value=(entry+(isLong?-stopDistance:stopDistance)).toFixed(8);$("targetInput").value=(entry+(isLong?targetDistance:-targetDistance)).toFixed(8);updatePositionLines();
+
+  // Stop is based on the six candles immediately preceding the selected entry candle.
+  function measureAtPrice(entry, selectedCandleTime){
+    const selectedTime=typeof selectedCandleTime==="number"
+      ? Math.floor(selectedCandleTime)
+      : selectedCandleTime && typeof selectedCandleTime==="object"
+        ? Math.floor(Date.UTC(selectedCandleTime.year,selectedCandleTime.month-1,selectedCandleTime.day)/1000)
+        : NaN;
+
+    if(!Number.isFinite(selectedTime)){
+      $("dataStatus").textContent="خطا: زمان کندل انتخاب‌شده دریافت نشد؛ دوباره روی خود کندل کلیک کن.";
+      return false;
+    }
+
+    const selectedIndex=state.candles.findIndex(c=>Number(c.time)===selectedTime);
+    if(selectedIndex<0){
+      $("dataStatus").textContent="خطا: کندل انتخاب‌شده در تاریخچه پیدا نشد. پس از تکمیل تاریخچه دوباره تلاش کن.";
+      return false;
+    }
+    if(selectedIndex<6){
+      $("dataStatus").textContent="خطا: برای محاسبه استاپ باید ۶ کندل قبل از کندل انتخاب‌شده موجود باشد.";
+      return false;
+    }
+
+    const previousSix=state.candles.slice(selectedIndex-6,selectedIndex);
+    if(previousSix.length!==6 || previousSix.some(c=>
+      !Number.isFinite(Number(c.high)) || !Number.isFinite(Number(c.low)) ||
+      Number(c.high)<=0 || Number(c.low)<=0 || Number(c.high)<Number(c.low)
+    )){
+      $("dataStatus").textContent="خطا: اطلاعات High/Low شش کندل قبلی معتبر یا کامل نیست.";
+      return false;
+    }
+
+    const isLong=state.direction==="long";
+    const extreme=isLong
+      ? Math.min(...previousSix.map(c=>Number(c.low)))
+      : Math.max(...previousSix.map(c=>Number(c.high)));
+    const stop=isLong ? extreme*(1-0.002) : extreme*(1+0.002);
+    const riskDistance=Math.abs(entry-stop);
+
+    if(!Number.isFinite(entry) || entry<=0 || !Number.isFinite(stop) || stop<=0 ||
+       !Number.isFinite(riskDistance) || riskDistance<=0 ||
+       (isLong && stop>=entry) || (!isLong && stop<=entry)){
+      $("dataStatus").textContent="خطا: استاپ محاسبه‌شده در سمت معتبر ورود نیست؛ یک کندل دیگر انتخاب کن.";
+      return false;
+    }
+
+    const target=entry+(isLong?1:-1)*riskDistance*2;
+    if(!Number.isFinite(target) || target<=0){
+      $("dataStatus").textContent="خطا: قیمت تارگت معتبر نیست.";
+      return false;
+    }
+
+    $("entryInput").value=entry.toFixed(8);
+    $("stopInput").value=stop.toFixed(8);
+    $("targetInput").value=target.toFixed(8);
+    updatePositionLines();
+
+    const candleDate=new Date(selectedTime*1000).toLocaleString("fa-IR");
+    $("dataStatus").textContent=`ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲R`;
+    return true;
   }
 
   const COMPOUND_KEY = "xt-chart-compound-v1";
@@ -377,12 +430,25 @@
   ["entryInput","stopInput","targetInput"].forEach(id=>$(id).addEventListener("input",updatePositionLines));
   $("emaToggle").addEventListener("change",refreshEma);
   $("emaPeriod").addEventListener("change",refreshEma);
-  $("longMeasureBtn").addEventListener("click",()=>{state.toolMode="long";setDirection("long");$("longMeasureBtn").classList.add("tool-active");$("shortMeasureBtn").classList.remove("tool-active");$("dataStatus").textContent="ابزار LONG فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";});
-  $("shortMeasureBtn").addEventListener("click",()=>{state.toolMode="short";setDirection("short");$("shortMeasureBtn").classList.add("tool-active");$("longMeasureBtn").classList.remove("tool-active");$("dataStatus").textContent="ابزار SHORT فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";});
-  $("stopPercent").addEventListener("change",()=>{if($("entryInput").value)measureAtPrice(Number($("entryInput").value));});
-  $("targetMultiple").addEventListener("change",()=>{if($("entryInput").value)measureAtPrice(Number($("entryInput").value));});
+
+  $("longMeasureBtn").addEventListener("click",()=>{
+    state.toolMode="long";
+    setDirection("long");
+    $("longMeasureBtn").classList.add("tool-active");
+    $("shortMeasureBtn").classList.remove("tool-active");
+    $("dataStatus").textContent="ابزار LONG فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";
+  });
+  $("shortMeasureBtn").addEventListener("click",()=>{
+    state.toolMode="short";
+    setDirection("short");
+    $("shortMeasureBtn").classList.add("tool-active");
+    $("longMeasureBtn").classList.remove("tool-active");
+    $("dataStatus").textContent="ابزار SHORT فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";
+  });
+
   $("winBtn").addEventListener("click",()=>{state.wins++;saveResultCounter();addCompoundTrade("win");});
   $("lossBtn").addEventListener("click",()=>{state.losses++;saveResultCounter();addCompoundTrade("loss");});
+
   ["compoundCapital","compoundRisk","compoundRR","compoundStop","compoundFee"].forEach(id=>{
     $(id).addEventListener("change",()=>{
       compound={...compound,...readCompoundInputs()};
@@ -390,6 +456,7 @@
       renderCompound();
     });
   });
+
   $("resetCompoundBtn").addEventListener("click",()=>{
     if(!confirm("تمام معاملات ثبت‌شده در ماشین‌حساب سود مرکب پاک شوند؟ شمارنده برد و باخت جداگانه باقی می‌ماند."))return;
     compound.trades=[];
@@ -397,12 +464,35 @@
     saveCompound();
     renderCompound();
   });
+
   chart.subscribeClick(param=>{
-    if(!param.point||!state.toolMode)return;
-    const price=state.candleSeries.coordinateToPrice(param.point.y);if(!Number.isFinite(price)||price<=0)return;
-    setDirection(state.toolMode);measureAtPrice(price);state.toolMode=null;
-    $("longMeasureBtn").classList.remove("tool-active");$("shortMeasureBtn").classList.remove("tool-active");
+    if(!state.toolMode)return;
+
+    if(!param.point || param.time===undefined || param.time===null){
+      $("dataStatus").textContent="روی خود کندل (بدنه یا سایه) کلیک کن؛ نقطه انتخاب‌شده زمان کندل ندارد.";
+      return;
+    }
+
+    const price=state.candleSeries.coordinateToPrice(param.point.y);
+    if(!Number.isFinite(price)||price<=0){
+      $("dataStatus").textContent="قیمت ورود از محل کلیک قابل تشخیص نیست؛ دوباره روی نمودار کلیک کن.";
+      return;
+    }
+
+    const selectedDirection=state.toolMode;
+    setDirection(selectedDirection);
+
+    const success=measureAtPrice(price,param.time);
+    if(!success)return;
+
+    state.toolMode=null;
+    $("longMeasureBtn").classList.remove("tool-active");
+    $("shortMeasureBtn").classList.remove("tool-active");
   });
 
-  loadResultCounter();loadCompound();loadTicker();connectLive();loadOneYear();
+  loadResultCounter();
+  loadCompound();
+  loadTicker();
+  connectLive();
+  loadOneYear();
 })();

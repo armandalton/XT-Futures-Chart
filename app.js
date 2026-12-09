@@ -27,9 +27,11 @@
   state.candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
     upColor:"#20c997",downColor:"#f06565",borderUpColor:"#20c997",borderDownColor:"#f06565",wickUpColor:"#20c997",wickDownColor:"#f06565"
   });
+
   state.volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
     priceFormat:{type:"volume"},priceScaleId:"volume",lastValueVisible:false,priceLineVisible:false
   });
+
   state.emaSeries = chart.addSeries(LightweightCharts.LineSeries, {
     color:"#f5c451",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"EMA 20",visible:false
   });
@@ -115,11 +117,11 @@
 
     if (!Number.isFinite(stop) || stop <= 0) return;
 
-    // Keep the chart target at 2R.
+    // Chart target is always 2.2R.
     const risk = Math.abs(entry - stop);
     const target = state.direction === "long"
-      ? entry + risk * 2
-      : entry - risk * 2;
+      ? entry + risk * 2.2
+      : entry - risk * 2.2;
 
     if (!Number.isFinite(target) || target <= 0) return;
 
@@ -712,7 +714,7 @@
     updatePositionLines();
   }
 
-  // Stop is based on the six candles immediately preceding the selected entry candle.
+  // Chart entry: target is 2.2R.
   function measureAtPrice(entry, selectedCandleTime){
     const selectedTime=typeof selectedCandleTime==="number"
       ? Math.floor(selectedCandleTime)
@@ -780,7 +782,8 @@
       return false;
     }
 
-    const target=entry+(isLong?1:-1)*riskDistance*2;
+    // Chart target = 2.2R.
+    const target=entry+(isLong?1:-1)*riskDistance*2.2;
 
     if(!Number.isFinite(target)||target<=0){
       $("dataStatus").textContent="خطا: قیمت تارگت معتبر نیست.";
@@ -796,18 +799,18 @@
     const candleDate=new Date(selectedTime*1000).toLocaleString("fa-IR");
 
     $("dataStatus").textContent=
-      `ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲R`;
+      `ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲٫۲R`;
 
     return true;
   }
 
-  // Compound calculator — RR 2.2, exchange fees excluded.
+  // Compound calculator: fixed RR 2.0, no exchange fees.
   const COMPOUND_KEY = "xt-chart-compound-v1";
 
   let compound = {
     initial:200,
     risk:3.5,
-    rr:2.2,
+    rr:2,
     stop:1.01,
     fee:0,
     trades:[]
@@ -823,13 +826,12 @@
   function readCompoundInputs(){
     const capital=Number($("compoundCapital").value);
     const risk=Number($("compoundRisk").value);
-    const rr=Number($("compoundRR").value);
     const stop=Number($("compoundStop").value);
 
     return {
       initial:Number.isFinite(capital)&&capital>0?capital:200,
       risk:Number.isFinite(risk)?Math.max(0,Math.min(100,risk)):3.5,
-      rr:Number.isFinite(rr)&&rr>0?rr:2.2,
+      rr:2,
       stop:Number.isFinite(stop)&&stop>0?stop:1.01,
       fee:0
     };
@@ -844,7 +846,7 @@
       const saved=JSON.parse(localStorage.getItem(COMPOUND_KEY)||"null");
 
       if(saved&&Array.isArray(saved.trades)){
-        compound={...compound,...saved,trades:saved.trades,rr:2.2,fee:0};
+        compound={...compound,...saved,trades:saved.trades,rr:2,fee:0};
       }
 
     }catch(e){
@@ -853,7 +855,8 @@
 
     $("compoundCapital").value=compound.initial;
     $("compoundRisk").value=compound.risk;
-    $("compoundRR").value=compound.rr;
+    $("compoundRR").value=2;
+    $("compoundRR").disabled=true;
     $("compoundStop").value=compound.stop;
     $("compoundFee").value=0;
     $("compoundFee").disabled=true;
@@ -906,6 +909,8 @@
       `${compound.trades.length.toLocaleString("fa-IR")} معامله ثبت شده · ${stats.wins} برد / ${stats.losses} باخت`;
 
     $("compoundCapital").disabled=compound.trades.length>0;
+    $("compoundRR").value=2;
+    $("compoundRR").disabled=true;
     $("compoundFee").value=0;
     $("compoundFee").disabled=true;
 
@@ -930,7 +935,7 @@
 
   function addCompoundTrade(outcome){
     const params=readCompoundInputs();
-    compound={...compound,...params};
+    compound={...compound,...params,rr:2,fee:0};
 
     const previous=compound.trades.length
       ? compound.trades[compound.trades.length-1].equityAfter
@@ -945,8 +950,9 @@
     const notional=riskAmount/(compound.stop/100);
     const fees=0;
 
+    // Compound calculator win = 2R, loss = 1R.
     const gross=outcome==="win"
-      ? riskAmount*compound.rr
+      ? riskAmount*2
       : -riskAmount;
 
     const pnl=gross;
@@ -963,7 +969,7 @@
       equityBefore:previous,
       equityAfter,
       riskPercent:compound.risk,
-      rr:compound.rr,
+      rr:2,
       stopPercent:compound.stop,
       feePerSide:0,
       timestamp:Date.now()
@@ -1081,9 +1087,9 @@
     addCompoundTrade("loss");
   });
 
-  ["compoundCapital","compoundRisk","compoundRR","compoundStop","compoundFee"].forEach(id=>{
+  ["compoundCapital","compoundRisk","compoundStop"].forEach(id=>{
     $(id).addEventListener("change",()=>{
-      compound={...compound,...readCompoundInputs()};
+      compound={...compound,...readCompoundInputs(),rr:2,fee:0};
       saveCompound();
       renderCompound();
     });
@@ -1093,7 +1099,7 @@
     if(!confirm("تمام معاملات ثبت‌شده در ماشین‌حساب سود مرکب پاک شوند؟ شمارنده برد و باخت جداگانه باقی می‌ماند."))return;
 
     compound.trades=[];
-    compound={...compound,...readCompoundInputs()};
+    compound={...compound,...readCompoundInputs(),rr:2,fee:0};
 
     saveCompound();
     renderCompound();

@@ -33,29 +33,156 @@
   state.emaSeries = chart.addSeries(LightweightCharts.LineSeries, {
     color:"#f5c451",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"EMA 20",visible:false
   });
+
+  // Draggable Stop Loss handle.
+  const slDragHandle = document.createElement("div");
+  slDragHandle.className = "sl-drag-handle";
+  slDragHandle.textContent = "SL ↕";
+  slDragHandle.title = "برای تغییر استاپ، بالا یا پایین بکش";
+  slDragHandle.style.display = "none";
+  chartEl.appendChild(slDragHandle);
+
+  let slDragging = false;
+
+  function positionStopDragHandle() {
+    const entry = Number($("entryInput").value);
+    const stop = Number($("stopInput").value);
+    const target = Number($("targetInput").value);
+
+    const valid =
+      Number.isFinite(entry) && entry > 0 &&
+      Number.isFinite(stop) && stop > 0 &&
+      Number.isFinite(target) && target > 0 &&
+      (state.direction === "long" ? stop < entry : stop > entry);
+
+    if (!valid) {
+      slDragHandle.style.display = "none";
+      return;
+    }
+
+    const y = state.candleSeries.priceToCoordinate(stop);
+
+    if (y === null || !Number.isFinite(y)) {
+      slDragHandle.style.display = "none";
+      return;
+    }
+
+    slDragHandle.style.display = "flex";
+    slDragHandle.style.top = `${y}px`;
+  }
+
+  slDragHandle.addEventListener("pointerdown", event => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (!Number.isFinite(Number($("entryInput").value))) return;
+
+    slDragging = true;
+    slDragHandle.classList.add("dragging");
+
+    try {
+      slDragHandle.setPointerCapture(event.pointerId);
+    } catch {}
+  });
+
+  slDragHandle.addEventListener("pointermove", event => {
+    if (!slDragging) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect = chartEl.getBoundingClientRect();
+    const y = event.clientY - rect.top;
+    const price = state.candleSeries.coordinateToPrice(y);
+    const entry = Number($("entryInput").value);
+
+    if (
+      !Number.isFinite(price) ||
+      !Number.isFinite(entry) ||
+      entry <= 0 ||
+      price <= 0
+    ) return;
+
+    const minimumGap = entry * 0.00000001;
+
+    let stop;
+
+    if (state.direction === "long") {
+      stop = Math.min(price, entry - minimumGap);
+    } else {
+      stop = Math.max(price, entry + minimumGap);
+    }
+
+    if (!Number.isFinite(stop) || stop <= 0) return;
+
+    // Keep the target exactly at 2R.
+    const risk = Math.abs(entry - stop);
+    const target = state.direction === "long"
+      ? entry + risk * 2
+      : entry - risk * 2;
+
+    if (!Number.isFinite(target) || target <= 0) return;
+
+    $("stopInput").value = stop.toFixed(8);
+    $("targetInput").value = target.toFixed(8);
+
+    updatePositionLines();
+  });
+
+  function stopDragging(event) {
+    slDragging = false;
+    slDragHandle.classList.remove("dragging");
+
+    if (event && slDragHandle.hasPointerCapture?.(event.pointerId)) {
+      try {
+        slDragHandle.releasePointerCapture(event.pointerId);
+      } catch {}
+    }
+
+    positionStopDragHandle();
+  }
+
+  slDragHandle.addEventListener("pointerup", stopDragging);
+  slDragHandle.addEventListener("pointercancel", stopDragging);
+  slDragHandle.addEventListener("lostpointercapture", () => {
+    slDragging = false;
+    slDragHandle.classList.remove("dragging");
+  });
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange(positionStopDragHandle);
+
   chart.priceScale("volume").applyOptions({scaleMargins:{top:0.82,bottom:0},visible:false});
-  new ResizeObserver(() => chart.applyOptions({width:chartEl.clientWidth,height:chartEl.clientHeight})).observe(chartEl);
+
+  new ResizeObserver(() => {
+    chart.applyOptions({width:chartEl.clientWidth,height:chartEl.clientHeight});
+    positionStopDragHandle();
+  }).observe(chartEl);
 
   function setStatus(message,kind="") {
     $("connectionText").textContent=message;
     $("connectionDot").parentElement.className="connection "+kind;
   }
+
   function showLoading(show) {
     $("loadingOverlay").classList.toggle("hidden",!show);
     $("loadYearBtn").disabled=show;
   }
+
   function fmtPrice(v) {
     if(!Number.isFinite(v)) return "—";
     return v.toLocaleString("en-US",{maximumFractionDigits:v<1?6:2});
   }
+
   function secTime(raw) {
     const n=Number(raw); if(!Number.isFinite(n)) return 0;
     return n>1e12?Math.floor(n/1000):Math.floor(n);
   }
+
   function normalizeKline(row) {
     if(Array.isArray(row)) return {time:secTime(row[0]),open:+row[1],high:+row[2],low:+row[3],close:+row[4],volume:+row[5]||0};
     return {time:secTime(row.t??row.time??row.timestamp),open:+row.o,high:+row.h,low:+row.l,close:+row.c,volume:+(row.a??row.volume??0)};
   }
+
   function extractRows(json) {
     const r=json?.result??json?.data??json;
     if(Array.isArray(r)) return r;
@@ -67,189 +194,535 @@
 
   async function fetchKlines(symbol,interval,endMs,limit=1500) {
     const url=new URL(API+"/q/kline");
-    url.searchParams.set("symbol",symbol); url.searchParams.set("interval",interval);
-    url.searchParams.set("endTime",String(endMs)); url.searchParams.set("limit",String(limit));
-    const controller=new AbortController(); const timeout=setTimeout(()=>controller.abort(),20000);
+    url.searchParams.set("symbol",symbol);
+    url.searchParams.set("interval",interval);
+    url.searchParams.set("endTime",String(endMs));
+    url.searchParams.set("limit",String(limit));
+
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),20000);
+
     try {
       const response=await fetch(url,{signal:controller.signal,mode:"cors"});
       const body=await response.text();
+
       if(!response.ok) throw new Error("XT HTTP "+response.status+": "+body.slice(0,160));
-      let json; try{json=JSON.parse(body);}catch{throw new Error("پاسخ تاریخچه JSON معتبر نیست.");}
-      if(json.returnCode!==undefined && Number(json.returnCode)!==0) throw new Error(json.msgInfo||json.error?.msg||"XT API خطا برگرداند");
-      return extractRows(json).map(normalizeKline).filter(c=>c.time>0 && [c.open,c.high,c.low,c.close].every(Number.isFinite));
+
+      let json;
+      try{json=JSON.parse(body);}
+      catch{throw new Error("پاسخ تاریخچه JSON معتبر نیست.");}
+
+      if(json.returnCode!==undefined && Number(json.returnCode)!==0)
+        throw new Error(json.msgInfo||json.error?.msg||"XT API خطا برگرداند");
+
+      return extractRows(json).map(normalizeKline).filter(c=>
+        c.time>0 && [c.open,c.high,c.low,c.close].every(Number.isFinite)
+      );
+
     } catch(e) {
       if(e.name==="AbortError") throw new Error("پاسخ API کندل‌ها در ۲۰ ثانیه نرسید.");
       if(e instanceof TypeError) throw new Error("اتصال به API کندل XT برقرار نشد؛ شبکه یا CORS را بررسی کن.");
       throw e;
-    } finally {clearTimeout(timeout);}
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
-  function cacheKey(){return `xtchart:${state.symbol}:${state.interval}:1y`;}
+  function cacheKey(){
+    return `xtchart:${state.symbol}:${state.interval}:1y`;
+  }
+
   function openDB(){
     if(state.db) return Promise.resolve(state.db);
+
     return new Promise((resolve,reject)=>{
       const req=indexedDB.open("XTChartCache",1);
-      req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains("candles"))req.result.createObjectStore("candles");};
-      req.onsuccess=()=>{state.db=req.result;resolve(state.db);}; req.onerror=()=>reject(req.error);
+
+      req.onupgradeneeded=()=>{
+        if(!req.result.objectStoreNames.contains("candles"))
+          req.result.createObjectStore("candles");
+      };
+
+      req.onsuccess=()=>{
+        state.db=req.result;
+        resolve(state.db);
+      };
+
+      req.onerror=()=>reject(req.error);
     });
   }
+
   async function readCache(){
-    try{const db=await openDB();return await new Promise(resolve=>{
-      const req=db.transaction("candles").objectStore("candles").get(cacheKey());
-      req.onsuccess=()=>resolve(Array.isArray(req.result)?req.result:[]);req.onerror=()=>resolve([]);
-    });}catch(e){console.warn("IndexedDB read failed",e);return [];}
+    try{
+      const db=await openDB();
+
+      return await new Promise(resolve=>{
+        const req=db.transaction("candles").objectStore("candles").get(cacheKey());
+        req.onsuccess=()=>resolve(Array.isArray(req.result)?req.result:[]);
+        req.onerror=()=>resolve([]);
+      });
+
+    }catch(e){
+      console.warn("IndexedDB read failed",e);
+      return [];
+    }
   }
+
   async function writeCache(rows){
-    try{const db=await openDB();await new Promise(resolve=>{
-      const tx=db.transaction("candles","readwrite");tx.objectStore("candles").put(rows,cacheKey());tx.oncomplete=resolve;tx.onerror=resolve;tx.onabort=resolve;
-    });}catch(e){console.warn("IndexedDB write failed",e);}
+    try{
+      const db=await openDB();
+
+      await new Promise(resolve=>{
+        const tx=db.transaction("candles","readwrite");
+        tx.objectStore("candles").put(rows,cacheKey());
+        tx.oncomplete=resolve;
+        tx.onerror=resolve;
+        tx.onabort=resolve;
+      });
+
+    }catch(e){
+      console.warn("IndexedDB write failed",e);
+    }
   }
+
   function mergeCandles(a,b){
-    const map=new Map(a.map(c=>[c.time,c])); for(const c of b) map.set(c.time,c);
+    const map=new Map(a.map(c=>[c.time,c]));
+    for(const c of b) map.set(c.time,c);
     return [...map.values()].sort((x,y)=>x.time-y.time);
   }
 
   async function loadOneYear(){
     if(state.loading)return;
-    state.loading=true;showLoading(true);
+
+    state.loading=true;
+    showLoading(true);
+
     try{
       let rows=await readCache();
       const yearStart=Math.floor((Date.now()-365*86400000)/1000);
       const step=INTERVAL_MS[state.interval];
       const maxPages=Math.min(Math.ceil(365*86400000/(step*1500))+8,500);
+
       rows=rows.filter(c=>c.time>=yearStart).sort((a,b)=>a.time-b.time);
-      if(rows.length){state.candles=rows;renderCandles();$("dataStatus").textContent=`${rows.length.toLocaleString()} کندل از حافظه مرورگر؛ در حال بررسی داده‌های جدید…`;}
-      else $("dataStatus").textContent="دریافت اولیه تاریخچه یک‌ساله از XT…";
+
+      if(rows.length){
+        state.candles=rows;
+        renderCandles();
+        $("dataStatus").textContent=`${rows.length.toLocaleString()} کندل از حافظه مرورگر؛ در حال بررسی داده‌های جدید…`;
+      }else{
+        $("dataStatus").textContent="دریافت اولیه تاریخچه یک‌ساله از XT…";
+      }
 
       const cachedNewest=rows.length?rows[rows.length-1].time:0;
       let endMs=Date.now(),page=0,oldestSeen=Infinity;
+
       while(page<maxPages){
         const batch=await fetchKlines(state.symbol,state.interval,endMs,1500);
         if(!batch.length)break;
+
         const sorted=batch.sort((a,b)=>a.time-b.time);
         const oldest=sorted[0].time;
+
         if(oldest>=oldestSeen)break;
         oldestSeen=oldest;
+
         rows=mergeCandles(rows,sorted).filter(c=>c.time>=yearStart);
         state.candles=rows;
         await writeCache(rows);
+
         $("dataStatus").textContent=`به‌روزرسانی تاریخچه: ${rows.length.toLocaleString()} کندل · صفحه ${page+1}`;
+
         if((cachedNewest && oldest<=cachedNewest) || oldest<=yearStart || batch.length<1500)break;
-        endMs=oldest*1000-1;page++;
+
+        endMs=oldest*1000-1;
+        page++;
         await new Promise(r=>setTimeout(r,180));
       }
 
       page=0;
+
       while(rows.length && rows[0].time>yearStart && page<maxPages){
         endMs=rows[0].time*1000-1;
+
         const batch=await fetchKlines(state.symbol,state.interval,endMs,1500);
         if(!batch.length)break;
+
         const sorted=batch.sort((a,b)=>a.time-b.time);
         const oldest=sorted[0].time;
+
         rows=mergeCandles(rows,sorted).filter(c=>c.time>=yearStart);
-        state.candles=rows;await writeCache(rows);
+        state.candles=rows;
+        await writeCache(rows);
+
         $("dataStatus").textContent=`تکمیل تاریخچه: ${rows.length.toLocaleString()} کندل · صفحه ${page+1}`;
+
         if(oldest<=yearStart || batch.length<1500)break;
-        page++;await new Promise(r=>setTimeout(r,180));
+
+        page++;
+        await new Promise(r=>setTimeout(r,180));
       }
+
       if(!rows.length)throw new Error("XT هیچ کندلی برنگرداند.");
-      state.candles=rows;await writeCache(rows);renderCandles();
+
+      state.candles=rows;
+      await writeCache(rows);
+      renderCandles();
+
       const first=new Date(rows[0].time*1000).toLocaleDateString();
       const last=new Date(rows[rows.length-1].time*1000).toLocaleDateString();
+
       $("dataStatus").textContent=`${rows.length.toLocaleString()} کندل ذخیره‌شده · ${first} تا ${last}`;
       setStatus("اتصال زنده برقرار · تاریخچه ذخیره شده","connected");
+
     }catch(e){
-      console.error("History error",e);$("dataStatus").textContent="خطا در دریافت: "+e.message;
+      console.error("History error",e);
+      $("dataStatus").textContent="خطا در دریافت: "+e.message;
       if(!state.candles.length)setStatus("خطا در دریافت تاریخچه","error");
-    }finally{state.loading=false;showLoading(false);}
+
+    }finally{
+      state.loading=false;
+      showLoading(false);
+    }
   }
 
-  function getEmaPeriod(){return Math.max(2,Math.min(500,Math.floor(Number($("emaPeriod").value)||20)));}
-  function refreshEma(){
-    if(!$('emaToggle').checked || !state.candles.length){state.emaSeries.setData([]);state.emaLast=null;state.emaSeries.applyOptions({visible:false});return;}
-    const period=getEmaPeriod(),k=2/(period+1);let ema=state.candles[0].close;
-    const points=state.candles.map(c=>{ema=c.close*k+ema*(1-k);return {time:c.time,value:ema};});
-    state.emaLast=ema;state.emaSeries.applyOptions({visible:true,title:"EMA "+period});state.emaSeries.setData(points);
+  function getEmaPeriod(){
+    return Math.max(2,Math.min(500,Math.floor(Number($("emaPeriod").value)||20)));
   }
+
+  function refreshEma(){
+    if(!$("emaToggle").checked || !state.candles.length){
+      state.emaSeries.setData([]);
+      state.emaLast=null;
+      state.emaSeries.applyOptions({visible:false});
+      return;
+    }
+
+    const period=getEmaPeriod(),k=2/(period+1);
+    let ema=state.candles[0].close;
+
+    const points=state.candles.map(c=>{
+      ema=c.close*k+ema*(1-k);
+      return {time:c.time,value:ema};
+    });
+
+    state.emaLast=ema;
+    state.emaSeries.applyOptions({visible:true,title:"EMA "+period});
+    state.emaSeries.setData(points);
+  }
+
   function renderCandles(){
     if(!state.candles.length)return;
-    state.candleSeries.setData(state.candles.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));
-    state.volumeSeries.setData(state.candles.map(c=>({time:c.time,value:c.volume,color:c.close>=c.open?"#20c99755":"#f0656555"})));
-    refreshEma();chart.timeScale().fitContent();updatePositionLines();addSessionMarkers();
-    const last=state.candles[state.candles.length-1];$("lastPrice").textContent=fmtPrice(last.close);$("lastUpdate").textContent=new Date(last.time*1000).toLocaleString();
+
+    state.candleSeries.setData(state.candles.map(c=>({
+      time:c.time,open:c.open,high:c.high,low:c.low,close:c.close
+    })));
+
+    state.volumeSeries.setData(state.candles.map(c=>({
+      time:c.time,value:c.volume,
+      color:c.close>=c.open?"#20c99755":"#f0656555"
+    })));
+
+    refreshEma();
+    chart.timeScale().fitContent();
+    updatePositionLines();
+    addSessionMarkers();
+
+    const last=state.candles[state.candles.length-1];
+    $("lastPrice").textContent=fmtPrice(last.close);
+    $("lastUpdate").textContent=new Date(last.time*1000).toLocaleString();
   }
 
   function partsAt(date,zone){
-    const p=new Intl.DateTimeFormat("en-GB",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(date);
+    const p=new Intl.DateTimeFormat("en-GB",{
+      timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",
+      hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"
+    }).formatToParts(date);
+
     return Object.fromEntries(p.map(x=>[x.type,x.value]));
   }
+
   function localTimeToUtc(dayDate,zone,hour,minute){
-    const target=Date.UTC(dayDate.getUTCFullYear(),dayDate.getUTCMonth(),dayDate.getUTCDate(),hour,minute,0);let guess=target;
-    for(let i=0;i<3;i++){const p=partsAt(new Date(guess),zone);const represented=Date.UTC(+p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second);guess+=target-represented;}
+    const target=Date.UTC(
+      dayDate.getUTCFullYear(),
+      dayDate.getUTCMonth(),
+      dayDate.getUTCDate(),
+      hour,minute,0
+    );
+
+    let guess=target;
+
+    for(let i=0;i<3;i++){
+      const p=partsAt(new Date(guess),zone);
+      const represented=Date.UTC(
+        +p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second
+      );
+      guess+=target-represented;
+    }
+
     return Math.floor(guess/1000);
   }
+
   function addSessionMarkers(){
     if(!state.candles.length)return;
-    const first=state.candles[0].time,last=state.candles[state.candles.length-1].time;
-    const configs=[{zone:"Asia/Tokyo",start:[9,0],end:[15,0],label:"Tokyo",color:"#e4b34f"},{zone:"Europe/London",start:[8,0],end:[16,30],label:"London",color:"#4f9cf5"},{zone:"America/New_York",start:[9,30],end:[16,0],label:"New York",color:"#bb82ef"}];
-    const times=state.candles.map(c=>c.time),markers=[];
-    const findCandle=t=>{let lo=0,hi=times.length-1;while(lo<hi){const mid=(lo+hi)>>1;if(times[mid]<t)lo=mid+1;else hi=mid;}return times[lo];};
-    for(let day=Math.floor(first/86400)*86400;day<=last+86400;day+=86400){const date=new Date(day*1000);for(const cfg of configs){for(const [kind,h,m] of [["start",...cfg.start],["end",...cfg.end]]){const t=localTimeToUtc(date,cfg.zone,h,m);if(t>=first&&t<=last)markers.push({time:findCandle(t),position:kind==="start"?"belowBar":"aboveBar",color:cfg.color,shape:kind==="start"?"arrowUp":"arrowDown",text:cfg.label+" "+kind});}}}
+
+    const first=state.candles[0].time;
+    const last=state.candles[state.candles.length-1].time;
+
+    const configs=[
+      {zone:"Asia/Tokyo",start:[9,0],end:[15,0],label:"Tokyo",color:"#e4b34f"},
+      {zone:"Europe/London",start:[8,0],end:[16,30],label:"London",color:"#4f9cf5"},
+      {zone:"America/New_York",start:[9,30],end:[16,0],label:"New York",color:"#bb82ef"}
+    ];
+
+    const times=state.candles.map(c=>c.time);
+    const markers=[];
+
+    const findCandle=t=>{
+      let lo=0,hi=times.length-1;
+
+      while(lo<hi){
+        const mid=(lo+hi)>>1;
+        if(times[mid]<t)lo=mid+1;
+        else hi=mid;
+      }
+
+      return times[lo];
+    };
+
+    for(let day=Math.floor(first/86400)*86400;day<=last+86400;day+=86400){
+      const date=new Date(day*1000);
+
+      for(const cfg of configs){
+        for(const [kind,h,m] of [
+          ["start",...cfg.start],
+          ["end",...cfg.end]
+        ]){
+          const t=localTimeToUtc(date,cfg.zone,h,m);
+
+          if(t>=first&&t<=last){
+            markers.push({
+              time:findCandle(t),
+              position:kind==="start"?"belowBar":"aboveBar",
+              color:cfg.color,
+              shape:kind==="start"?"arrowUp":"arrowDown",
+              text:cfg.label+" "+kind
+            });
+          }
+        }
+      }
+    }
+
     markers.sort((a,b)=>a.time-b.time);
-    if(state.markers)state.markers.setMarkers(markers);else state.markers=LightweightCharts.createSeriesMarkers(state.candleSeries,markers);
+
+    if(state.markers)state.markers.setMarkers(markers);
+    else state.markers=LightweightCharts.createSeriesMarkers(state.candleSeries,markers);
   }
 
   function connectLive(){
-    if(state.socket){try{state.socket.close();}catch{}}
-    clearInterval(state.pingTimer);clearTimeout(state.reconnectTimer);setStatus("در حال اتصال زنده به XT…");
-    const ws=new WebSocket(WS_URL);state.socket=ws;
-    ws.onopen=()=>{setStatus("اتصال زنده برقرار","connected");ws.send(JSON.stringify({method:"SUBSCRIBE",params:[`trade@${state.symbol}`],id:"xt-chart"}));state.pingTimer=setInterval(()=>{if(ws.readyState===WebSocket.OPEN)ws.send("ping");},20000);};
+    if(state.socket){
+      try{state.socket.close();}catch{}
+    }
+
+    clearInterval(state.pingTimer);
+    clearTimeout(state.reconnectTimer);
+    setStatus("در حال اتصال زنده به XT…");
+
+    const ws=new WebSocket(WS_URL);
+    state.socket=ws;
+
+    ws.onopen=()=>{
+      setStatus("اتصال زنده برقرار","connected");
+      ws.send(JSON.stringify({
+        method:"SUBSCRIBE",
+        params:[`trade@${state.symbol}`],
+        id:"xt-chart"
+      }));
+
+      state.pingTimer=setInterval(()=>{
+        if(ws.readyState===WebSocket.OPEN)ws.send("ping");
+      },20000);
+    };
+
     ws.onmessage=event=>{
       if(event.data==="pong"||event.data==="ping")return;
-      try{const msg=JSON.parse(event.data),topic=String(msg.topic||msg.event||"");if(!topic.startsWith("trade@")&&topic!=="trade")return;const d=msg.data||{},price=Number(d.p),qty=Number(d.q||0),time=secTime(d.t||Date.now());if(!Number.isFinite(price)||price<=0)return;updateLiveCandle(price,qty,time);}catch(e){console.debug("WS message skipped",e);}
+
+      try{
+        const msg=JSON.parse(event.data);
+        const topic=String(msg.topic||msg.event||"");
+
+        if(!topic.startsWith("trade@")&&topic!=="trade")return;
+
+        const d=msg.data||{};
+        const price=Number(d.p);
+        const qty=Number(d.q||0);
+        const time=secTime(d.t||Date.now());
+
+        if(!Number.isFinite(price)||price<=0)return;
+
+        updateLiveCandle(price,qty,time);
+
+      }catch(e){
+        console.debug("WS message skipped",e);
+      }
     };
+
     ws.onerror=()=>setStatus("خطای اتصال زنده","error");
-    ws.onclose=()=>{setStatus("اتصال قطع شد؛ تلاش مجدد…","error");clearInterval(state.pingTimer);state.reconnectTimer=setTimeout(connectLive,3000);};
+
+    ws.onclose=()=>{
+      setStatus("اتصال قطع شد؛ تلاش مجدد…","error");
+      clearInterval(state.pingTimer);
+      state.reconnectTimer=setTimeout(connectLive,3000);
+    };
   }
+
   function updateLiveCandle(price,qty,time){
-    const interval=INTERVAL_MS[state.interval],bucket=Math.floor(time*1000/interval)*interval/1000;
+    const interval=INTERVAL_MS[state.interval];
+    const bucket=Math.floor(time*1000/interval)*interval/1000;
+
     let last=state.candles[state.candles.length-1];
-    if(!last||bucket>last.time){last={time:bucket,open:last?last.close:price,high:price,low:price,close:price,volume:0};state.candles.push(last);}
-    else if(bucket<last.time)return;
-    last.high=Math.max(last.high,price);last.low=Math.min(last.low,price);last.close=price;last.volume+=qty;
-    state.candleSeries.update({time:last.time,open:last.open,high:last.high,low:last.low,close:last.close});
-    state.volumeSeries.update({time:last.time,value:last.volume,color:last.close>=last.open?"#20c99755":"#f0656555"});
-    if($("emaToggle").checked){const k=2/(getEmaPeriod()+1);state.emaLast=state.emaLast==null?price:price*k+state.emaLast*(1-k);state.emaSeries.update({time:last.time,value:state.emaLast});}
-    $("lastPrice").textContent=fmtPrice(price);$("lastUpdate").textContent=new Date(time*1000).toLocaleTimeString();updatePositionLines();
-    clearTimeout(state.cacheSaveTimer);state.cacheSaveTimer=setTimeout(()=>writeCache(state.candles),1200);
+
+    if(!last||bucket>last.time){
+      last={
+        time:bucket,
+        open:last?last.close:price,
+        high:price,
+        low:price,
+        close:price,
+        volume:0
+      };
+
+      state.candles.push(last);
+
+    }else if(bucket<last.time){
+      return;
+    }
+
+    last.high=Math.max(last.high,price);
+    last.low=Math.min(last.low,price);
+    last.close=price;
+    last.volume+=qty;
+
+    state.candleSeries.update({
+      time:last.time,open:last.open,high:last.high,low:last.low,close:last.close
+    });
+
+    state.volumeSeries.update({
+      time:last.time,
+      value:last.volume,
+      color:last.close>=last.open?"#20c99755":"#f0656555"
+    });
+
+    if($("emaToggle").checked){
+      const k=2/(getEmaPeriod()+1);
+      state.emaLast=state.emaLast==null?price:price*k+state.emaLast*(1-k);
+      state.emaSeries.update({time:last.time,value:state.emaLast});
+    }
+
+    $("lastPrice").textContent=fmtPrice(price);
+    $("lastUpdate").textContent=new Date(time*1000).toLocaleTimeString();
+
+    updatePositionLines();
+
+    clearTimeout(state.cacheSaveTimer);
+    state.cacheSaveTimer=setTimeout(()=>writeCache(state.candles),1200);
   }
 
   async function loadTicker(){
-    try{const res=await fetch(API+"/q/ticker?symbol="+encodeURIComponent(state.symbol));if(!res.ok)throw new Error("Ticker HTTP "+res.status);const json=await res.json(),d=json.result||json.data||{};const last=Number(d.c),open=Number(d.o);
+    try{
+      const res=await fetch(API+"/q/ticker?symbol="+encodeURIComponent(state.symbol));
+      if(!res.ok)throw new Error("Ticker HTTP "+res.status);
+
+      const json=await res.json();
+      const d=json.result||json.data||{};
+      const last=Number(d.c);
+      const open=Number(d.o);
+
       if(Number.isFinite(last))$("lastPrice").textContent=fmtPrice(last);
-      if(Number.isFinite(last)&&Number.isFinite(open)&&open){const ch=(last-open)/open*100;$("change24h").textContent=(ch>=0?"+":"")+ch.toFixed(2)+"%";$("change24h").className=ch>=0?"up":"down";}
-      if(Number.isFinite(+d.h))$("high24h").textContent=fmtPrice(+d.h);if(Number.isFinite(+d.l))$("low24h").textContent=fmtPrice(+d.l);
-    }catch(e){console.warn("Ticker unavailable",e);}
+
+      if(Number.isFinite(last)&&Number.isFinite(open)&&open){
+        const ch=(last-open)/open*100;
+        $("change24h").textContent=(ch>=0?"+":"")+ch.toFixed(2)+"%";
+        $("change24h").className=ch>=0?"up":"down";
+      }
+
+      if(Number.isFinite(+d.h))$("high24h").textContent=fmtPrice(+d.h);
+      if(Number.isFinite(+d.l))$("low24h").textContent=fmtPrice(+d.l);
+
+    }catch(e){
+      console.warn("Ticker unavailable",e);
+    }
   }
 
   function updatePositionLines(){
-    const entry=Number($("entryInput").value),stop=Number($("stopInput").value),target=Number($("targetInput").value);
-    for(const [key,value,color,title] of [["entryLine",entry,"#e5e7eb","Entry"],["stopLine",stop,"#f06565","Stop"],["targetLine",target,"#20c997","Target"]]){
-      if(state[key]){state.candleSeries.removePriceLine(state[key]);state[key]=null;}
-      if(Number.isFinite(value)&&value>0)state[key]=state.candleSeries.createPriceLine({price:value,color,lineWidth:2,lineStyle:LightweightCharts.LineStyle.Dashed,axisLabelVisible:true,title});
+    const entry=Number($("entryInput").value);
+    const stop=Number($("stopInput").value);
+    const target=Number($("targetInput").value);
+
+    for(const [key,value,color,title] of [
+      ["entryLine",entry,"#e5e7eb","Entry"],
+      ["stopLine",stop,"#f06565","Stop"],
+      ["targetLine",target,"#20c997","Target"]
+    ]){
+      if(state[key]){
+        state.candleSeries.removePriceLine(state[key]);
+        state[key]=null;
+      }
+
+      if(Number.isFinite(value)&&value>0){
+        state[key]=state.candleSeries.createPriceLine({
+          price:value,
+          color,
+          lineWidth:2,
+          lineStyle:LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible:true,
+          title
+        });
+      }
     }
-    if(entry>0&&stop>0&&target>0){const risk=Math.abs(entry-stop)/entry*100,reward=Math.abs(target-entry)/entry*100;const valid=state.direction==="long"?stop<entry&&target>entry:stop>entry&&target<entry;
-      $("riskPct").textContent=risk.toFixed(2)+"%";$("rewardPct").textContent=reward.toFixed(2)+"%";$("rrValue").textContent=valid&&risk>0?(reward/risk).toFixed(2)+"R":"جهت نامعتبر";
-    }else{$("riskPct").textContent="—";$("rewardPct").textContent="—";$("rrValue").textContent="—";}
+
+    if(entry>0&&stop>0&&target>0){
+      const risk=Math.abs(entry-stop)/entry*100;
+      const reward=Math.abs(target-entry)/entry*100;
+
+      const valid=state.direction==="long"
+        ? stop<entry&&target>entry
+        : stop>entry&&target<entry;
+
+      $("riskPct").textContent=risk.toFixed(2)+"%";
+      $("rewardPct").textContent=reward.toFixed(2)+"%";
+      $("rrValue").textContent=valid&&risk>0
+        ? (reward/risk).toFixed(2)+"R"
+        : "جهت نامعتبر";
+
+    }else{
+      $("riskPct").textContent="—";
+      $("rewardPct").textContent="—";
+      $("rrValue").textContent="—";
+    }
+
+    // Keep the draggable handle aligned with the stop line.
+    positionStopDragHandle();
   }
-  function setDirection(direction){state.direction=direction;$("longBtn").classList.toggle("active",direction==="long");$("shortBtn").classList.toggle("active",direction==="short");updatePositionLines();}
+
+  function setDirection(direction){
+    state.direction=direction;
+
+    $("longBtn").classList.toggle("active",direction==="long");
+    $("shortBtn").classList.toggle("active",direction==="short");
+
+    updatePositionLines();
+  }
 
   // Stop is based on the six candles immediately preceding the selected entry candle.
   function measureAtPrice(entry, selectedCandleTime){
     const selectedTime=typeof selectedCandleTime==="number"
       ? Math.floor(selectedCandleTime)
       : selectedCandleTime && typeof selectedCandleTime==="object"
-        ? Math.floor(Date.UTC(selectedCandleTime.year,selectedCandleTime.month-1,selectedCandleTime.day)/1000)
+        ? Math.floor(Date.UTC(
+            selectedCandleTime.year,
+            selectedCandleTime.month-1,
+            selectedCandleTime.day
+          )/1000)
         : NaN;
 
     if(!Number.isFinite(selectedTime)){
@@ -258,40 +731,59 @@
     }
 
     const selectedIndex=state.candles.findIndex(c=>Number(c.time)===selectedTime);
+
     if(selectedIndex<0){
       $("dataStatus").textContent="خطا: کندل انتخاب‌شده در تاریخچه پیدا نشد. پس از تکمیل تاریخچه دوباره تلاش کن.";
       return false;
     }
+
     if(selectedIndex<6){
       $("dataStatus").textContent="خطا: برای محاسبه استاپ باید ۶ کندل قبل از کندل انتخاب‌شده موجود باشد.";
       return false;
     }
 
     const previousSix=state.candles.slice(selectedIndex-6,selectedIndex);
+
     if(previousSix.length!==6 || previousSix.some(c=>
-      !Number.isFinite(Number(c.high)) || !Number.isFinite(Number(c.low)) ||
-      Number(c.high)<=0 || Number(c.low)<=0 || Number(c.high)<Number(c.low)
+      !Number.isFinite(Number(c.high)) ||
+      !Number.isFinite(Number(c.low)) ||
+      Number(c.high)<=0 ||
+      Number(c.low)<=0 ||
+      Number(c.high)<Number(c.low)
     )){
       $("dataStatus").textContent="خطا: اطلاعات High/Low شش کندل قبلی معتبر یا کامل نیست.";
       return false;
     }
 
     const isLong=state.direction==="long";
+
     const extreme=isLong
       ? Math.min(...previousSix.map(c=>Number(c.low)))
       : Math.max(...previousSix.map(c=>Number(c.high)));
-    const stop=isLong ? extreme*(1-0.002) : extreme*(1+0.002);
+
+    const stop=isLong
+      ? extreme*(1-0.002)
+      : extreme*(1+0.002);
+
     const riskDistance=Math.abs(entry-stop);
 
-    if(!Number.isFinite(entry) || entry<=0 || !Number.isFinite(stop) || stop<=0 ||
-       !Number.isFinite(riskDistance) || riskDistance<=0 ||
-       (isLong && stop>=entry) || (!isLong && stop<=entry)){
+    if(
+      !Number.isFinite(entry) ||
+      entry<=0 ||
+      !Number.isFinite(stop) ||
+      stop<=0 ||
+      !Number.isFinite(riskDistance) ||
+      riskDistance<=0 ||
+      (isLong && stop>=entry) ||
+      (!isLong && stop<=entry)
+    ){
       $("dataStatus").textContent="خطا: استاپ محاسبه‌شده در سمت معتبر ورود نیست؛ یک کندل دیگر انتخاب کن.";
       return false;
     }
 
     const target=entry+(isLong?1:-1)*riskDistance*2;
-    if(!Number.isFinite(target) || target<=0){
+
+    if(!Number.isFinite(target)||target<=0){
       $("dataStatus").textContent="خطا: قیمت تارگت معتبر نیست.";
       return false;
     }
@@ -299,18 +791,33 @@
     $("entryInput").value=entry.toFixed(8);
     $("stopInput").value=stop.toFixed(8);
     $("targetInput").value=target.toFixed(8);
+
     updatePositionLines();
 
     const candleDate=new Date(selectedTime*1000).toLocaleString("fa-IR");
-    $("dataStatus").textContent=`ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲R`;
+
+    $("dataStatus").textContent=
+      `ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲R`;
+
     return true;
   }
 
   const COMPOUND_KEY = "xt-chart-compound-v1";
-  let compound = {initial:200,risk:3.5,rr:2,stop:1.01,fee:0.06,trades:[]};
+
+  let compound = {
+    initial:200,
+    risk:3.5,
+    rr:2,
+    stop:1.01,
+    fee:0.06,
+    trades:[]
+  };
 
   function money(value){
-    return (value<0?"-":"")+"$"+Math.abs(value).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+    return (value<0?"-":"")+"$"+Math.abs(value).toLocaleString("en-US",{
+      minimumFractionDigits:2,
+      maximumFractionDigits:2
+    });
   }
 
   function readCompoundInputs(){
@@ -319,6 +826,7 @@
     const rr=Number($("compoundRR").value);
     const stop=Number($("compoundStop").value);
     const fee=Number($("compoundFee").value);
+
     return {
       initial:Number.isFinite(capital)&&capital>0?capital:200,
       risk:Number.isFinite(risk)?Math.max(0,Math.min(100,risk)):3.5,
@@ -335,15 +843,21 @@
   function loadCompound(){
     try{
       const saved=JSON.parse(localStorage.getItem(COMPOUND_KEY)||"null");
+
       if(saved&&Array.isArray(saved.trades)){
         compound={...compound,...saved,trades:saved.trades};
       }
-    }catch(e){console.warn("Compound history could not be loaded",e);}
+
+    }catch(e){
+      console.warn("Compound history could not be loaded",e);
+    }
+
     $("compoundCapital").value=compound.initial;
     $("compoundRisk").value=compound.risk;
     $("compoundRR").value=compound.rr;
     $("compoundStop").value=compound.stop;
     $("compoundFee").value=compound.fee;
+
     renderCompound();
   }
 
@@ -353,101 +867,216 @@
     let maxDD=0;
     let wins=0,losses=0;
     const rows=[];
+
     for(const trade of compound.trades){
       equity=trade.equityAfter;
       peak=Math.max(peak,equity);
+
       const dd=peak>0?(peak-equity)/peak*100:0;
       maxDD=Math.max(maxDD,dd);
-      if(trade.outcome==="win")wins++;else losses++;
+
+      if(trade.outcome==="win")wins++;
+      else losses++;
+
       rows.push({...trade,drawdown:dd});
     }
-    return {equity,peak,maxDD,wins,losses,rows,pnl:equity-compound.initial,ret:compound.initial>0?(equity/compound.initial-1)*100:0};
+
+    return {
+      equity,peak,maxDD,wins,losses,rows,
+      pnl:equity-compound.initial,
+      ret:compound.initial>0?(equity/compound.initial-1)*100:0
+    };
   }
 
   function renderCompound(){
     const stats=compoundStats();
     const nextRisk=stats.equity*Math.max(0,compound.risk)/100;
+
     $("compoundEquity").textContent=money(stats.equity);
     $("compoundPnl").textContent=money(stats.pnl);
     $("compoundPnl").className=stats.pnl>=0?"positive-value":"negative-value";
+
     $("compoundReturn").textContent=stats.ret.toFixed(2)+"%";
     $("compoundReturn").className=stats.ret>=0?"positive-value":"negative-value";
+
     $("compoundDrawdown").textContent=stats.maxDD.toFixed(2)+"%";
     $("compoundNextRisk").textContent=money(nextRisk);
-    $("compoundTradeCount").textContent=`${compound.trades.length.toLocaleString("fa-IR")} معامله ثبت شده · ${stats.wins} برد / ${stats.losses} باخت`;
+
+    $("compoundTradeCount").textContent=
+      `${compound.trades.length.toLocaleString("fa-IR")} معامله ثبت شده · ${stats.wins} برد / ${stats.losses} باخت`;
+
     $("compoundCapital").disabled=compound.trades.length>0;
+
     const body=$("compoundRows");
+
     if(!stats.rows.length){
       body.innerHTML='<tr><td colspan="6" class="empty-row">هنوز معامله‌ای در محاسبه ثبت نشده است.</td></tr>';
       return;
     }
-    body.innerHTML=stats.rows.slice().reverse().map(t=>`<tr><td>${t.number}</td><td class="${t.outcome==='win'?'positive-value':'negative-value'}">${t.outcome==='win'?'برد':'باخت'}</td><td>${money(t.riskAmount)}</td><td>${money(t.fees)}</td><td class="${t.pnl>=0?'positive-value':'negative-value'}">${money(t.pnl)}</td><td>${money(t.equityAfter)}</td></tr>`).join("");
+
+    body.innerHTML=stats.rows.slice().reverse().map(t=>
+      `<tr>
+        <td>${t.number}</td>
+        <td class="${t.outcome==='win'?'positive-value':'negative-value'}">${t.outcome==='win'?'برد':'باخت'}</td>
+        <td>${money(t.riskAmount)}</td>
+        <td>${money(t.fees)}</td>
+        <td class="${t.pnl>=0?'positive-value':'negative-value'}">${money(t.pnl)}</td>
+        <td>${money(t.equityAfter)}</td>
+      </tr>`
+    ).join("");
   }
 
   function addCompoundTrade(outcome){
     const params=readCompoundInputs();
     compound={...compound,...params};
-    const previous=compound.trades.length?compound.trades[compound.trades.length-1].equityAfter:compound.initial;
-    if(previous<=0){alert("اکوییتی به صفر رسیده است؛ برای ادامه، محاسبه را ریست کن یا سرمایه اولیه جدید وارد کن.");return;}
+
+    const previous=compound.trades.length
+      ? compound.trades[compound.trades.length-1].equityAfter
+      : compound.initial;
+
+    if(previous<=0){
+      alert("اکوییتی به صفر رسیده است؛ برای ادامه، محاسبه را ریست کن یا سرمایه اولیه جدید وارد کن.");
+      return;
+    }
+
     const riskAmount=previous*compound.risk/100;
     const notional=riskAmount/(compound.stop/100);
     const fees=notional*(compound.fee/100)*2;
-    const gross=outcome==="win"?riskAmount*compound.rr:-riskAmount;
+    const gross=outcome==="win"
+      ? riskAmount*compound.rr
+      : -riskAmount;
+
     const pnl=gross-fees;
     const equityAfter=previous+pnl;
+
     const trade={
-      number:compound.trades.length+1,outcome,
-      riskAmount,notional,fees,gross,pnl,
-      equityBefore:previous,equityAfter,
-      riskPercent:compound.risk,rr:compound.rr,stopPercent:compound.stop,feePerSide:compound.fee,
+      number:compound.trades.length+1,
+      outcome,
+      riskAmount,
+      notional,
+      fees,
+      gross,
+      pnl,
+      equityBefore:previous,
+      equityAfter,
+      riskPercent:compound.risk,
+      rr:compound.rr,
+      stopPercent:compound.stop,
+      feePerSide:compound.fee,
       timestamp:Date.now()
     };
+
     compound.trades.push(trade);
+
     saveCompound();
     renderCompound();
   }
 
   function loadResultCounter(){
-    try{const saved=JSON.parse(localStorage.getItem("xt-chart-results")||"{}");state.wins=Math.max(0,+saved.wins||0);state.losses=Math.max(0,+saved.losses||0);}catch{state.wins=0;state.losses=0;}renderResultCounter();
+    try{
+      const saved=JSON.parse(localStorage.getItem("xt-chart-results")||"{}");
+      state.wins=Math.max(0,+saved.wins||0);
+      state.losses=Math.max(0,+saved.losses||0);
+
+    }catch{
+      state.wins=0;
+      state.losses=0;
+    }
+
+    renderResultCounter();
   }
-  function renderResultCounter(){$("winsCount").textContent=state.wins;$("lossesCount").textContent=state.losses;$("totalCount").textContent=state.wins+state.losses;}
-  function saveResultCounter(){localStorage.setItem("xt-chart-results",JSON.stringify({wins:state.wins,losses:state.losses}));renderResultCounter();}
+
+  function renderResultCounter(){
+    $("winsCount").textContent=state.wins;
+    $("lossesCount").textContent=state.losses;
+    $("totalCount").textContent=state.wins+state.losses;
+  }
+
+  function saveResultCounter(){
+    localStorage.setItem("xt-chart-results",JSON.stringify({
+      wins:state.wins,
+      losses:state.losses
+    }));
+
+    renderResultCounter();
+  }
 
   function updateSymbol(){
-    state.symbol=$("symbolSelect").value;state.interval=$("intervalSelect").value;
-    $("symbolTitle").textContent=state.symbol.toUpperCase().replace("_"," / ");$("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
-    state.candles=[];state.markers=null;state.candleSeries.setData([]);state.volumeSeries.setData([]);state.emaSeries.setData([]);state.emaLast=null;
-    $("lastPrice").textContent="—";$("lastUpdate").textContent="—";$("change24h").textContent="—";$("high24h").textContent="—";$("low24h").textContent="—";
-    loadTicker();connectLive();loadOneYear();
+    state.symbol=$("symbolSelect").value;
+    state.interval=$("intervalSelect").value;
+
+    $("symbolTitle").textContent=state.symbol.toUpperCase().replace("_"," / ");
+    $("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
+
+    state.candles=[];
+    state.markers=null;
+
+    state.candleSeries.setData([]);
+    state.volumeSeries.setData([]);
+    state.emaSeries.setData([]);
+    state.emaLast=null;
+
+    $("lastPrice").textContent="—";
+    $("lastUpdate").textContent="—";
+    $("change24h").textContent="—";
+    $("high24h").textContent="—";
+    $("low24h").textContent="—";
+
+    updatePositionLines();
+
+    loadTicker();
+    connectLive();
+    loadOneYear();
   }
 
   $("symbolSelect").addEventListener("change",updateSymbol);
   $("intervalSelect").addEventListener("change",updateSymbol);
   $("loadYearBtn").addEventListener("click",loadOneYear);
   $("fitBtn").addEventListener("click",()=>chart.timeScale().fitContent());
+
   $("longBtn").addEventListener("click",()=>setDirection("long"));
   $("shortBtn").addEventListener("click",()=>setDirection("short"));
-  ["entryInput","stopInput","targetInput"].forEach(id=>$(id).addEventListener("input",updatePositionLines));
+
+  ["entryInput","stopInput","targetInput"].forEach(id=>
+    $(id).addEventListener("input",updatePositionLines)
+  );
+
   $("emaToggle").addEventListener("change",refreshEma);
   $("emaPeriod").addEventListener("change",refreshEma);
 
   $("longMeasureBtn").addEventListener("click",()=>{
     state.toolMode="long";
+
     setDirection("long");
+
     $("longMeasureBtn").classList.add("tool-active");
     $("shortMeasureBtn").classList.remove("tool-active");
+
     $("dataStatus").textContent="ابزار LONG فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";
   });
+
   $("shortMeasureBtn").addEventListener("click",()=>{
     state.toolMode="short";
+
     setDirection("short");
+
     $("shortMeasureBtn").classList.add("tool-active");
     $("longMeasureBtn").classList.remove("tool-active");
+
     $("dataStatus").textContent="ابزار SHORT فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";
   });
 
-  $("winBtn").addEventListener("click",()=>{state.wins++;saveResultCounter();addCompoundTrade("win");});
-  $("lossBtn").addEventListener("click",()=>{state.losses++;saveResultCounter();addCompoundTrade("loss");});
+  $("winBtn").addEventListener("click",()=>{
+    state.wins++;
+    saveResultCounter();
+    addCompoundTrade("win");
+  });
+
+  $("lossBtn").addEventListener("click",()=>{
+    state.losses++;
+    saveResultCounter();
+    addCompoundTrade("loss");
+  });
 
   ["compoundCapital","compoundRisk","compoundRR","compoundStop","compoundFee"].forEach(id=>{
     $(id).addEventListener("change",()=>{
@@ -459,8 +1088,10 @@
 
   $("resetCompoundBtn").addEventListener("click",()=>{
     if(!confirm("تمام معاملات ثبت‌شده در ماشین‌حساب سود مرکب پاک شوند؟ شمارنده برد و باخت جداگانه باقی می‌ماند."))return;
+
     compound.trades=[];
     compound={...compound,...readCompoundInputs()};
+
     saveCompound();
     renderCompound();
   });
@@ -474,6 +1105,7 @@
     }
 
     const price=state.candleSeries.coordinateToPrice(param.point.y);
+
     if(!Number.isFinite(price)||price<=0){
       $("dataStatus").textContent="قیمت ورود از محل کلیک قابل تشخیص نیست؛ دوباره روی نمودار کلیک کن.";
       return;
@@ -483,9 +1115,11 @@
     setDirection(selectedDirection);
 
     const success=measureAtPrice(price,param.time);
+
     if(!success)return;
 
     state.toolMode=null;
+
     $("longMeasureBtn").classList.remove("tool-active");
     $("shortMeasureBtn").classList.remove("tool-active");
   });

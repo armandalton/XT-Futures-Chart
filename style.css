@@ -194,3 +194,62 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
   .compound-heading{align-items:flex-start;gap:8px;flex-direction:column}
   .compound-footer{align-items:flex-start;flex-direction:column}
 }
+
+/* Draggable Stop Loss handle */
+#chart {
+  touch-action: pan-y;
+}
+
+.sl-drag-handle {
+  position: absolute;
+  right: 58px;
+  transform: translateY(-50%);
+  z-index: 20;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 58px;
+  height: 30px;
+
+  color: #fff;
+  background: #b93838;
+  border: 2px solid #ff8585;
+  border-radius: 7px;
+
+  font-size: 12px;
+  font-weight: 800;
+
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+
+  box-shadow: 0 2px 12px #0009;
+}
+
+.sl-drag-handle::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: 58px;
+  border-top: 2px dashed #f06565;
+  pointer-events: none;
+}
+
+.sl-drag-handle.dragging {
+  background: #e04b4b;
+  border-color: #fff;
+  transform: translateY(-50%) scale(1.08);
+  box-shadow: 0 0 0 4px #f0656544, 0 3px 15px #000b;
+}
+
+@media (max-width: 520px) {
+  .sl-drag-handle {
+    right: 48px;
+    width: 54px;
+    height: 32px;
+  }
+}

@@ -115,7 +115,7 @@
 
     if (!Number.isFinite(stop) || stop <= 0) return;
 
-    // Keep the target exactly at 2R.
+    // Keep the chart target at 2R.
     const risk = Math.abs(entry - stop);
     const target = state.direction === "long"
       ? entry + risk * 2
@@ -700,7 +700,6 @@
       $("rrValue").textContent="—";
     }
 
-    // Keep the draggable handle aligned with the stop line.
     positionStopDragHandle();
   }
 
@@ -802,14 +801,15 @@
     return true;
   }
 
+  // Compound calculator — RR 2.2, exchange fees excluded.
   const COMPOUND_KEY = "xt-chart-compound-v1";
 
   let compound = {
     initial:200,
     risk:3.5,
-    rr:2,
+    rr:2.2,
     stop:1.01,
-    fee:0.06,
+    fee:0,
     trades:[]
   };
 
@@ -825,14 +825,13 @@
     const risk=Number($("compoundRisk").value);
     const rr=Number($("compoundRR").value);
     const stop=Number($("compoundStop").value);
-    const fee=Number($("compoundFee").value);
 
     return {
       initial:Number.isFinite(capital)&&capital>0?capital:200,
       risk:Number.isFinite(risk)?Math.max(0,Math.min(100,risk)):3.5,
-      rr:Number.isFinite(rr)&&rr>0?rr:2,
+      rr:Number.isFinite(rr)&&rr>0?rr:2.2,
       stop:Number.isFinite(stop)&&stop>0?stop:1.01,
-      fee:Number.isFinite(fee)&&fee>=0?fee:0.06
+      fee:0
     };
   }
 
@@ -845,7 +844,7 @@
       const saved=JSON.parse(localStorage.getItem(COMPOUND_KEY)||"null");
 
       if(saved&&Array.isArray(saved.trades)){
-        compound={...compound,...saved,trades:saved.trades};
+        compound={...compound,...saved,trades:saved.trades,rr:2.2,fee:0};
       }
 
     }catch(e){
@@ -856,7 +855,8 @@
     $("compoundRisk").value=compound.risk;
     $("compoundRR").value=compound.rr;
     $("compoundStop").value=compound.stop;
-    $("compoundFee").value=compound.fee;
+    $("compoundFee").value=0;
+    $("compoundFee").disabled=true;
 
     renderCompound();
   }
@@ -906,6 +906,8 @@
       `${compound.trades.length.toLocaleString("fa-IR")} معامله ثبت شده · ${stats.wins} برد / ${stats.losses} باخت`;
 
     $("compoundCapital").disabled=compound.trades.length>0;
+    $("compoundFee").value=0;
+    $("compoundFee").disabled=true;
 
     const body=$("compoundRows");
 
@@ -919,7 +921,7 @@
         <td>${t.number}</td>
         <td class="${t.outcome==='win'?'positive-value':'negative-value'}">${t.outcome==='win'?'برد':'باخت'}</td>
         <td>${money(t.riskAmount)}</td>
-        <td>${money(t.fees)}</td>
+        <td>${money(0)}</td>
         <td class="${t.pnl>=0?'positive-value':'negative-value'}">${money(t.pnl)}</td>
         <td>${money(t.equityAfter)}</td>
       </tr>`
@@ -941,12 +943,13 @@
 
     const riskAmount=previous*compound.risk/100;
     const notional=riskAmount/(compound.stop/100);
-    const fees=notional*(compound.fee/100)*2;
+    const fees=0;
+
     const gross=outcome==="win"
       ? riskAmount*compound.rr
       : -riskAmount;
 
-    const pnl=gross-fees;
+    const pnl=gross;
     const equityAfter=previous+pnl;
 
     const trade={
@@ -962,7 +965,7 @@
       riskPercent:compound.risk,
       rr:compound.rr,
       stopPercent:compound.stop,
-      feePerSide:compound.fee,
+      feePerSide:0,
       timestamp:Date.now()
     };
 

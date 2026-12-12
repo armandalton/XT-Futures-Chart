@@ -1,4 +1,3 @@
-
 (() => {
   "use strict";
 
@@ -11,7 +10,7 @@
     symbol:"btc_usdt", interval:"5m", candles:[], direction:"long", socket:null,
     reconnectTimer:null, pingTimer:null, candleSeries:null, volumeSeries:null,
     emaSeries:null, emaLast:null, entryLine:null, stopLine:null, targetLine:null,
-    markers:null, db:null, loading:false, toolMode:null, wins:0, losses:0
+    markers:null, db:null, loading:false, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
   };
 
   const chartEl = $("chart");
@@ -153,11 +152,190 @@
 
   chart.timeScale().subscribeVisibleLogicalRangeChange(positionStopDragHandle);
 
+  // TP drag handle and live RR label.
+  const tpDragHandle=document.createElement("div");
+  tpDragHandle.className="tp-drag-handle";
+  tpDragHandle.textContent="TP ↕";
+  tpDragHandle.title="برای تغییر حد سود، بالا یا پایین بکش";
+  tpDragHandle.style.display="none";
+  chartEl.appendChild(tpDragHandle);
+
+  const rrBadge=document.createElement("div");
+  rrBadge.className="rr-live-badge";
+  rrBadge.style.display="none";
+  chartEl.appendChild(rrBadge);
+
+  let tpDragging=false;
+
+  function positionTargetDragHandle(){
+    const entry=Number($("entryInput").value);
+    const target=Number($("targetInput").value);
+    const stop=Number($("stopInput").value);
+
+    const valid=
+      Number.isFinite(entry)&&entry>0&&
+      Number.isFinite(target)&&target>0&&
+      Number.isFinite(stop)&&stop>0&&
+      (state.direction==="long"?target>entry:target<entry);
+
+    if(!valid){
+      tpDragHandle.style.display="none";
+      rrBadge.style.display="none";
+      return;
+    }
+
+    const y=state.candleSeries.priceToCoordinate(target);
+
+    if(y===null||!Number.isFinite(y)){
+      tpDragHandle.style.display="none";
+      rrBadge.style.display="none";
+      return;
+    }
+
+    tpDragHandle.style.display="flex";
+    tpDragHandle.style.top=y+"px";
+
+    const entryY=state.candleSeries.priceToCoordinate(entry);
+
+    if(entryY!==null&&Number.isFinite(entryY)){
+      rrBadge.style.display="block";
+      rrBadge.style.top=((entryY+y)/2)+"px";
+      rrBadge.textContent="RR "+(Math.abs(target-entry)/Math.abs(entry-stop)).toFixed(2);
+    }
+  }
+
+  tpDragHandle.addEventListener("pointerdown",event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    tpDragging=true;
+    tpDragHandle.classList.add("dragging");
+
+    try{
+      tpDragHandle.setPointerCapture(event.pointerId);
+    }catch{}
+  });
+
+  tpDragHandle.addEventListener("pointermove",event=>{
+    if(!tpDragging)return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect=chartEl.getBoundingClientRect();
+    const price=state.candleSeries.coordinateToPrice(event.clientY-rect.top);
+    const entry=Number($("entryInput").value);
+
+    if(!Number.isFinite(price)||price<=0||!Number.isFinite(entry)||entry<=0)return;
+
+    const target=state.direction==="long"
+      ? Math.max(price,entry*1.00000001)
+      : Math.min(price,entry*0.99999999);
+
+    if(!Number.isFinite(target)||target<=0)return;
+
+    $("targetInput").value=target.toFixed(8);
+    updatePositionLines();
+  });
+
+  function stopTargetDragging(event){
+    tpDragging=false;
+    tpDragHandle.classList.remove("dragging");
+
+    if(event&&tpDragHandle.hasPointerCapture?.(event.pointerId)){
+      try{
+        tpDragHandle.releasePointerCapture(event.pointerId);
+      }catch{}
+    }
+
+    positionTargetDragHandle();
+  }
+
+  tpDragHandle.addEventListener("pointerup",stopTargetDragging);
+  tpDragHandle.addEventListener("pointercancel",stopTargetDragging);
+  tpDragHandle.addEventListener("lostpointercapture",()=>{
+    tpDragging=false;
+    tpDragHandle.classList.remove("dragging");
+  });
+
+  // Fibonacci retracement: choose two points on the chart.
+  const fibSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  fibSvg.setAttribute("class","fib-overlay");
+  fibSvg.setAttribute("aria-hidden","true");
+  chartEl.appendChild(fibSvg);
+  state.fibSvg=fibSvg;
+
+  function clearFib(){
+    state.fibPoints=[];
+    fibSvg.innerHTML="";
+    $("fibMeasureBtn")?.classList.remove("tool-active");
+  }
+
+  function renderFib(){
+    fibSvg.innerHTML="";
+
+    if(state.fibPoints.length!==2||!state.candles.length)return;
+
+    const [a,b]=state.fibPoints;
+    const x1=chart.timeScale().timeToCoordinate(a.time);
+    const x2=chart.timeScale().timeToCoordinate(b.time);
+    const y1=state.candleSeries.priceToCoordinate(a.price);
+    const y2=state.candleSeries.priceToCoordinate(b.price);
+
+    if(![x1,x2,y1,y2].every(Number.isFinite))return;
+
+    const width=chartEl.clientWidth;
+    const ns="http://www.w3.org/2000/svg";
+
+    const anchor=document.createElementNS(ns,"line");
+    anchor.setAttribute("x1",x1);
+    anchor.setAttribute("y1",y1);
+    anchor.setAttribute("x2",x2);
+    anchor.setAttribute("y2",y2);
+    anchor.setAttribute("class","fib-anchor");
+    fibSvg.appendChild(anchor);
+
+    [
+      {ratio:0,label:"0",color:"#f5c451"},
+      {ratio:.382,label:"0.382",color:"#55c7ff"},
+      {ratio:1,label:"1",color:"#f5c451"}
+    ].forEach(level=>{
+      const price=b.price+(a.price-b.price)*level.ratio;
+      const y=state.candleSeries.priceToCoordinate(price);
+
+      if(!Number.isFinite(y))return;
+
+      const line=document.createElementNS(ns,"line");
+      line.setAttribute("x1",Math.min(x1,x2));
+      line.setAttribute("x2",width-4);
+      line.setAttribute("y1",y);
+      line.setAttribute("y2",y);
+      line.setAttribute("class","fib-level");
+      line.setAttribute("stroke",level.color);
+      fibSvg.appendChild(line);
+
+      const label=document.createElementNS(ns,"text");
+      label.setAttribute("x",width-9);
+      label.setAttribute("y",y-5);
+      label.setAttribute("text-anchor","end");
+      label.setAttribute("class","fib-label");
+      label.textContent=level.label+" · "+fmtPrice(price);
+      fibSvg.appendChild(label);
+    });
+  }
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+    positionStopDragHandle();
+    positionTargetDragHandle();
+    renderFib();
+  });
+
   chart.priceScale("volume").applyOptions({scaleMargins:{top:0.82,bottom:0},visible:false});
 
   new ResizeObserver(() => {
     chart.applyOptions({width:chartEl.clientWidth,height:chartEl.clientHeight});
     positionStopDragHandle();
+    positionTargetDragHandle();
+    renderFib();
   }).observe(chartEl);
 
   function setStatus(message,kind="") {
@@ -703,6 +881,8 @@
     }
 
     positionStopDragHandle();
+    positionTargetDragHandle();
+    renderFib();
   }
 
   function setDirection(direction){
@@ -1032,6 +1212,7 @@
     $("low24h").textContent="—";
 
     updatePositionLines();
+    clearFib();
 
     loadTicker();
     connectLive();
@@ -1062,6 +1243,17 @@
     $("shortMeasureBtn").classList.remove("tool-active");
 
     $("dataStatus").textContent="ابزار LONG فعال است؛ نقطه ورود را روی نمودار انتخاب کن.";
+  });
+
+  $("fibMeasureBtn").addEventListener("click",()=>{
+    state.toolMode="fib";
+    clearFib();
+
+    $("fibMeasureBtn").classList.add("tool-active");
+    $("longMeasureBtn").classList.remove("tool-active");
+    $("shortMeasureBtn").classList.remove("tool-active");
+
+    $("dataStatus").textContent="فیبوناچی فعال است؛ نقطه اول موج و سپس نقطه دوم موج را روی نمودار انتخاب کن.";
   });
 
   $("shortMeasureBtn").addEventListener("click",()=>{
@@ -1117,6 +1309,21 @@
 
     if(!Number.isFinite(price)||price<=0){
       $("dataStatus").textContent="قیمت ورود از محل کلیک قابل تشخیص نیست؛ دوباره روی نمودار کلیک کن.";
+      return;
+    }
+
+    if(state.toolMode==="fib"){
+      state.fibPoints.push({time:param.time,price});
+
+      if(state.fibPoints.length===2){
+        state.toolMode=null;
+        $("fibMeasureBtn").classList.remove("tool-active");
+        $("dataStatus").textContent="فیبوناچی رسم شد: سطوح ۰، ۰٫۳۸۲ و ۱. برای رسم مجدد ابزار فیبو را انتخاب کن.";
+      }else{
+        $("dataStatus").textContent="نقطه اول ثبت شد؛ نقطه دوم موج را انتخاب کن.";
+      }
+
+      renderFib();
       return;
     }
 

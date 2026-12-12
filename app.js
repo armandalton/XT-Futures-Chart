@@ -296,7 +296,7 @@
 
     [
       {ratio:0,label:"0",color:"#f5c451"},
-      {ratio:.382,label:"0.382",color:"#55c7ff"},
+      {ratio:.382,label:"0.236",color:"#55c7ff"},
       {ratio:1,label:"1",color:"#f5c451"}
     ].forEach(level=>{
       const price=b.price+(a.price-b.price)*level.ratio;

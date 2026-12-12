@@ -253,3 +253,124 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
     height: 32px;
   }
 }
+/* Fibonacci overlay */
+#chart {
+  position: relative;
+  overflow: hidden;
+}
+
+.fib-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 15;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.fib-anchor {
+  stroke: #ffffff;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: .85;
+}
+
+.fib-level {
+  stroke-width: 1.5;
+  stroke-dasharray: 7 4;
+  opacity: .9;
+}
+
+.fib-label {
+  fill: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  paint-order: stroke;
+  stroke: #111c2e;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+/* Fibonacci button */
+.measure-fib {
+  background: #7656c9;
+  border: 1px solid #a78bfa !important;
+}
+
+.chart-tools button.measure-fib.tool-active {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px #a78bfa66, 0 4px 15px #0009;
+}
+
+/* Draggable Take Profit */
+.tp-drag-handle {
+  position: absolute;
+  right: 58px;
+  transform: translateY(-50%);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 58px;
+  height: 30px;
+  color: #fff;
+  background: #087f5b;
+  border: 2px solid #20c997;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: 0 2px 12px #0009;
+}
+
+.tp-drag-handle::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: 58px;
+  border-top: 2px dashed #20c997;
+  pointer-events: none;
+}
+
+.tp-drag-handle.dragging {
+  background: #10a879;
+  border-color: #fff;
+  transform: translateY(-50%) scale(1.08);
+  box-shadow: 0 0 0 4px #20c99744, 0 3px 15px #000b;
+}
+
+/* Live RR label between Entry and TP */
+.rr-live-badge {
+  position: absolute;
+  right: 126px;
+  transform: translateY(-50%);
+  z-index: 23;
+  padding: 5px 9px;
+  color: #fff;
+  background: #26364e;
+  border: 1px solid #20c997;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 900;
+  direction: ltr;
+  pointer-events: none;
+  box-shadow: 0 2px 10px #0008;
+}
+
+@media(max-width:520px) {
+  .tp-drag-handle {
+    right: 48px;
+    width: 54px;
+    height: 32px;
+  }
+
+  .rr-live-badge {
+    right: 110px;
+  }
+}

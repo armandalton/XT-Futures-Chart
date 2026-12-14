@@ -116,7 +116,6 @@
 
     if (!Number.isFinite(stop) || stop <= 0) return;
 
-    // Chart target is always 2.2R.
     const risk = Math.abs(entry - stop);
     const target = state.direction === "long"
       ? entry + risk * 2.2
@@ -257,7 +256,7 @@
     tpDragHandle.classList.remove("dragging");
   });
 
-  // Fibonacci retracement: choose two points on the chart.
+  // Fibonacci retracement.
   const fibSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   fibSvg.setAttribute("class","fib-overlay");
   fibSvg.setAttribute("aria-hidden","true");
@@ -347,7 +346,8 @@
     $("loadingOverlay").classList.toggle("hidden",!show);
     $("loadYearBtn").disabled=show;
   }
-    function fmtPrice(v) {
+
+  function fmtPrice(v) {
     if(!Number.isFinite(v)) return "—";
     return v.toLocaleString("en-US",{maximumFractionDigits:v<1?6:2});
   }
@@ -641,7 +641,8 @@
     return Math.floor(guess/1000);
   }
 
-  // Session markers: start, end, 10th candle before, and 20th candle before.
+  // Session markers: start/end arrows, -10 arrow, and -20 circle.
+  // Duplicate markers are removed, especially on 15m and higher timeframes.
   function addSessionMarkers(){
     if(!state.candles.length)return;
 
@@ -657,7 +658,7 @@
     const times=state.candles.map(c=>c.time);
     const markers=[];
 
-    // Return the index of the first candle opening at or after target time.
+    // Find the first candle opening at or after the target time.
     const findCandleIndex=t=>{
       let lo=0,hi=times.length;
 
@@ -681,31 +682,19 @@
           const startIndex=findCandleIndex(sessionStart);
 
           if(startIndex>=0){
-            // Existing session-start arrow.
+            // Session start: arrow up.
             markers.push({
               time:times[startIndex],
               position:"belowBar",
               color:cfg.color,
-              shape:"arrowUp",
-              text:cfg.label+" start"
+              shape:"arrowUp"
             });
 
-            // Exactly 10 and 20 candles before the session start.
+            // Ten and twenty candles before the session start.
+            // The offsets automatically follow the selected timeframe.
             const previousMarkers=[
-              {
-                offset:10,
-                position:"aboveBar",
-                color:cfg.color,
-                shape:"arrowDown",
-                text:cfg.label+" -10"
-              },
-              {
-                offset:20,
-                position:"aboveBar",
-                color:"#f5f7fa",
-                shape:"circle",
-                text:cfg.label+" -20"
-              }
+              {offset:10,position:"aboveBar",color:cfg.color,shape:"arrowDown"},
+              {offset:20,position:"aboveBar",color:"#f5f7fa",shape:"circle"}
             ];
 
             previousMarkers.forEach(item=>{
@@ -716,15 +705,14 @@
                   time:times[markerIndex],
                   position:item.position,
                   color:item.color,
-                  shape:item.shape,
-                  text:item.text
+                  shape:item.shape
                 });
               }
             });
           }
         }
 
-        // Existing session-end arrow.
+        // Session end: arrow down.
         if(sessionEnd>=first&&sessionEnd<=last){
           const endIndex=findCandleIndex(sessionEnd);
 
@@ -733,20 +721,40 @@
               time:times[endIndex],
               position:"aboveBar",
               color:cfg.color,
-              shape:"arrowDown",
-              text:cfg.label+" end"
+              shape:"arrowDown"
             });
           }
         }
       }
     }
 
-    markers.sort((a,b)=>a.time-b.time);
+    // Remove duplicate markers on the same candle.
+    // This prevents repeated circles/arrows when different sessions
+    // map to the same candle in the 15-minute timeframe.
+    const uniqueMarkers=new Map();
 
-    if(state.markers)state.markers.setMarkers(markers);
-    else state.markers=LightweightCharts.createSeriesMarkers(state.candleSeries,markers);
+    markers.forEach(marker=>{
+      const key=`${marker.time}|${marker.position}|${marker.shape}`;
+
+      if(!uniqueMarkers.has(key)){
+        uniqueMarkers.set(key,marker);
+      }
+    });
+
+    const finalMarkers=Array.from(uniqueMarkers.values())
+      .sort((a,b)=>a.time-b.time);
+
+    if(state.markers){
+      state.markers.setMarkers(finalMarkers);
+    }else{
+      state.markers=LightweightCharts.createSeriesMarkers(
+        state.candleSeries,
+        finalMarkers
+      );
+    }
   }
-    function connectLive(){
+
+  function connectLive(){
     if(state.socket){
       try{state.socket.close();}catch{}
     }
@@ -1010,7 +1018,6 @@
       return false;
     }
 
-    // Chart target = 2.2R.
     const target=entry+(isLong?1:-1)*riskDistance*2.2;
 
     if(!Number.isFinite(target)||target<=0){
@@ -1118,7 +1125,8 @@
       ret:compound.initial>0?(equity/compound.initial-1)*100:0
     };
   }
-    function renderCompound(){
+
+  function renderCompound(){
     const stats=compoundStats();
     const nextRisk=stats.equity*Math.max(0,compound.risk)/100;
 
@@ -1177,7 +1185,6 @@
     const notional=riskAmount/(compound.stop/100);
     const fees=0;
 
-    // Compound calculator win = 2R, loss = 1R.
     const gross=outcome==="win"
       ? riskAmount*2
       : -riskAmount;
@@ -1245,7 +1252,11 @@
     $("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
 
     state.candles=[];
-    state.markers=null;
+
+    // Clear existing markers without attaching a second marker primitive.
+    if(state.markers){
+      state.markers.setMarkers([]);
+    }
 
     state.candleSeries.setData([]);
     state.volumeSeries.setData([]);

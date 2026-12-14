@@ -347,8 +347,7 @@
     $("loadingOverlay").classList.toggle("hidden",!show);
     $("loadYearBtn").disabled=show;
   }
-
-  function fmtPrice(v) {
+    function fmtPrice(v) {
     if(!Number.isFinite(v)) return "—";
     return v.toLocaleString("en-US",{maximumFractionDigits:v<1?6:2});
   }
@@ -642,6 +641,7 @@
     return Math.floor(guess/1000);
   }
 
+  // Session markers: start, end, 10th candle before, and 20th candle before.
   function addSessionMarkers(){
     if(!state.candles.length)return;
 
@@ -657,8 +657,9 @@
     const times=state.candles.map(c=>c.time);
     const markers=[];
 
-    const findCandle=t=>{
-      let lo=0,hi=times.length-1;
+    // Return the index of the first candle opening at or after target time.
+    const findCandleIndex=t=>{
+      let lo=0,hi=times.length;
 
       while(lo<hi){
         const mid=(lo+hi)>>1;
@@ -666,26 +667,74 @@
         else hi=mid;
       }
 
-      return times[lo];
+      return lo<times.length?lo:-1;
     };
 
     for(let day=Math.floor(first/86400)*86400;day<=last+86400;day+=86400){
       const date=new Date(day*1000);
 
       for(const cfg of configs){
-        for(const [kind,h,m] of [
-          ["start",...cfg.start],
-          ["end",...cfg.end]
-        ]){
-          const t=localTimeToUtc(date,cfg.zone,h,m);
+        const sessionStart=localTimeToUtc(date,cfg.zone,...cfg.start);
+        const sessionEnd=localTimeToUtc(date,cfg.zone,...cfg.end);
 
-          if(t>=first&&t<=last){
+        if(sessionStart>=first&&sessionStart<=last){
+          const startIndex=findCandleIndex(sessionStart);
+
+          if(startIndex>=0){
+            // Existing session-start arrow.
             markers.push({
-              time:findCandle(t),
-              position:kind==="start"?"belowBar":"aboveBar",
+              time:times[startIndex],
+              position:"belowBar",
               color:cfg.color,
-              shape:kind==="start"?"arrowUp":"arrowDown",
-              text:cfg.label+" "+kind
+              shape:"arrowUp",
+              text:cfg.label+" start"
+            });
+
+            // Exactly 10 and 20 candles before the session start.
+            const previousMarkers=[
+              {
+                offset:10,
+                position:"aboveBar",
+                color:cfg.color,
+                shape:"arrowDown",
+                text:cfg.label+" -10"
+              },
+              {
+                offset:20,
+                position:"aboveBar",
+                color:"#f5f7fa",
+                shape:"circle",
+                text:cfg.label+" -20"
+              }
+            ];
+
+            previousMarkers.forEach(item=>{
+              const markerIndex=startIndex-item.offset;
+
+              if(markerIndex>=0){
+                markers.push({
+                  time:times[markerIndex],
+                  position:item.position,
+                  color:item.color,
+                  shape:item.shape,
+                  text:item.text
+                });
+              }
+            });
+          }
+        }
+
+        // Existing session-end arrow.
+        if(sessionEnd>=first&&sessionEnd<=last){
+          const endIndex=findCandleIndex(sessionEnd);
+
+          if(endIndex>=0){
+            markers.push({
+              time:times[endIndex],
+              position:"aboveBar",
+              color:cfg.color,
+              shape:"arrowDown",
+              text:cfg.label+" end"
             });
           }
         }
@@ -697,8 +746,7 @@
     if(state.markers)state.markers.setMarkers(markers);
     else state.markers=LightweightCharts.createSeriesMarkers(state.candleSeries,markers);
   }
-
-  function connectLive(){
+    function connectLive(){
     if(state.socket){
       try{state.socket.close();}catch{}
     }
@@ -1070,8 +1118,7 @@
       ret:compound.initial>0?(equity/compound.initial-1)*100:0
     };
   }
-
-  function renderCompound(){
+    function renderCompound(){
     const stats=compoundStats();
     const nextRisk=stats.equity*Math.max(0,compound.risk)/100;
 

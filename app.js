@@ -1,3 +1,4 @@
+
 (() => {
   "use strict";
 
@@ -641,8 +642,11 @@
     return Math.floor(guess/1000);
   }
 
-  // Session markers: start/end arrows, -10 arrow, and -20 circle.
-  // Duplicate markers are removed, especially on 15m and higher timeframes.
+  // Session markers:
+  // Start: session name + upward arrow.
+  // End: session name + downward arrow.
+  // 10 candles before: arrow only.
+  // 20 candles before: circle only.
   function addSessionMarkers(){
     if(!state.candles.length)return;
 
@@ -658,61 +662,71 @@
     const times=state.candles.map(c=>c.time);
     const markers=[];
 
-    // Find the first candle opening at or after the target time.
-    const findCandleIndex=t=>{
-      let lo=0,hi=times.length;
+    const findCandleIndex=target=>{
+      let low=0;
+      let high=times.length;
 
-      while(lo<hi){
-        const mid=(lo+hi)>>1;
-        if(times[mid]<t)lo=mid+1;
-        else hi=mid;
+      while(low<high){
+        const mid=(low+high)>>1;
+
+        if(times[mid]<target)low=mid+1;
+        else high=mid;
       }
 
-      return lo<times.length?lo:-1;
+      return low<times.length?low:-1;
     };
 
-    for(let day=Math.floor(first/86400)*86400;day<=last+86400;day+=86400){
+    for(
+      let day=Math.floor(first/86400)*86400;
+      day<=last+86400;
+      day+=86400
+    ){
       const date=new Date(day*1000);
 
       for(const cfg of configs){
         const sessionStart=localTimeToUtc(date,cfg.zone,...cfg.start);
         const sessionEnd=localTimeToUtc(date,cfg.zone,...cfg.end);
 
+        // Session start marker.
         if(sessionStart>=first&&sessionStart<=last){
           const startIndex=findCandleIndex(sessionStart);
 
           if(startIndex>=0){
-            // Session start: arrow up.
             markers.push({
               time:times[startIndex],
               position:"belowBar",
               color:cfg.color,
-              shape:"arrowUp"
+              shape:"arrowUp",
+              text:cfg.label
             });
 
-            // Ten and twenty candles before the session start.
-            // The offsets automatically follow the selected timeframe.
-            const previousMarkers=[
-              {offset:10,position:"aboveBar",color:cfg.color,shape:"arrowDown"},
-              {offset:20,position:"aboveBar",color:"#f5f7fa",shape:"circle"}
-            ];
+            // 10 candles before: arrow only.
+            const tenIndex=startIndex-10;
 
-            previousMarkers.forEach(item=>{
-              const markerIndex=startIndex-item.offset;
+            if(tenIndex>=0){
+              markers.push({
+                time:times[tenIndex],
+                position:"aboveBar",
+                color:cfg.color,
+                shape:"arrowDown"
+              });
+            }
 
-              if(markerIndex>=0){
-                markers.push({
-                  time:times[markerIndex],
-                  position:item.position,
-                  color:item.color,
-                  shape:item.shape
-                });
-              }
-            });
+            // 20 candles before: circle only.
+            const twentyIndex=startIndex-20;
+
+            if(twentyIndex>=0){
+              markers.push({
+                time:times[twentyIndex],
+                position:"aboveBar",
+                color:"#f5f7fa",
+                shape:"circle"
+              });
+            }
           }
         }
 
-        // Session end: arrow down.
+        // Session end marker.
         if(sessionEnd>=first&&sessionEnd<=last){
           const endIndex=findCandleIndex(sessionEnd);
 
@@ -721,20 +735,24 @@
               time:times[endIndex],
               position:"aboveBar",
               color:cfg.color,
-              shape:"arrowDown"
+              shape:"arrowDown",
+              text:cfg.label
             });
           }
         }
       }
     }
 
-    // Remove duplicate markers on the same candle.
-    // This prevents repeated circles/arrows when different sessions
-    // map to the same candle in the 15-minute timeframe.
+    // Deduplicate markers without removing session labels.
     const uniqueMarkers=new Map();
 
     markers.forEach(marker=>{
-      const key=`${marker.time}|${marker.position}|${marker.shape}`;
+      const key=[
+        marker.time,
+        marker.position,
+        marker.shape,
+        marker.text||"offset"
+      ].join("|");
 
       if(!uniqueMarkers.has(key)){
         uniqueMarkers.set(key,marker);
@@ -816,8 +834,11 @@
     const bucket=Math.floor(time*1000/interval)*interval/1000;
 
     let last=state.candles[state.candles.length-1];
+    let isNewCandle=false;
 
     if(!last||bucket>last.time){
+      isNewCandle=true;
+
       last={
         time:bucket,
         open:last?last.close:price,
@@ -847,6 +868,11 @@
       value:last.volume,
       color:last.close>=last.open?"#20c99755":"#f0656555"
     });
+
+    // Refresh session markers when a new candle opens.
+    if(isNewCandle){
+      addSessionMarkers();
+    }
 
     if($("emaToggle").checked){
       const k=2/(getEmaPeriod()+1);
@@ -1398,9 +1424,7 @@
     $("shortMeasureBtn").classList.remove("tool-active");
   });
 
-  loadResultCounter();
   loadCompound();
-  loadTicker();
-  connectLive();
-  loadOneYear();
+  loadResultCounter();
+  updateSymbol();
 })();

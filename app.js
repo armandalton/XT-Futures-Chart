@@ -10,7 +10,8 @@
   const state = {
     symbol:"btc_usdt", interval:"5m", candles:[], direction:"long", socket:null,
     reconnectTimer:null, pingTimer:null, candleSeries:null, volumeSeries:null,
-    emaSeries:null, emaLast:null, entryLine:null, stopLine:null, targetLine:null,
+    emaSeries:null, emaLast:null, smmaSeries:null, smmaLast:null, smmaPrevious:null,
+    entryLine:null, stopLine:null, targetLine:null,
     markers:null, db:null, loading:false, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
   };
 
@@ -34,6 +35,10 @@
 
   state.emaSeries = chart.addSeries(LightweightCharts.LineSeries, {
     color:"#f5c451",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"EMA 20",visible:false
+  });
+
+  state.smmaSeries = chart.addSeries(LightweightCharts.LineSeries, {
+    color:"#55c7ff",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"SMMA 20",visible:false
   });
 
   // Draggable Stop Loss handle.
@@ -590,6 +595,64 @@
     state.emaSeries.setData(points);
   }
 
+  function getSmmaPeriod(){
+    return Math.max(2,Math.min(500,Math.floor(Number($("smmaPeriod").value)||20)));
+  }
+
+  // SMMA uses an SMA seed for the first complete period, then Wilder-style smoothing.
+  function refreshSmma(){
+    if(!$("smmaToggle").checked || !state.candles.length){
+      state.smmaSeries.setData([]);
+      state.smmaLast=null;
+      state.smmaPrevious=null;
+      state.smmaSeries.applyOptions({visible:false});
+      return;
+    }
+
+    const period=getSmmaPeriod();
+
+    if(state.candles.length<period){
+      state.smmaSeries.setData([]);
+      state.smmaLast=null;
+      state.smmaPrevious=null;
+      state.smmaSeries.applyOptions({visible:false});
+      return;
+    }
+
+    let sum=0;
+
+    for(let i=0;i<period;i++){
+      sum+=state.candles[i].close;
+    }
+
+    let smma=sum/period;
+    const points=[{
+      time:state.candles[period-1].time,
+      value:smma
+    }];
+
+    for(let i=period;i<state.candles.length;i++){
+      smma=(smma*(period-1)+state.candles[i].close)/period;
+
+      points.push({
+        time:state.candles[i].time,
+        value:smma
+      });
+    }
+
+    state.smmaLast=points[points.length-1].value;
+    state.smmaPrevious=points.length>1
+      ? points[points.length-2].value
+      : null;
+
+    state.smmaSeries.applyOptions({
+      visible:true,
+      title:"SMMA "+period
+    });
+
+    state.smmaSeries.setData(points);
+  }
+
   function renderCandles(){
     if(!state.candles.length)return;
 
@@ -603,11 +666,14 @@
     })));
 
     refreshEma();
+    refreshSmma();
+
     chart.timeScale().fitContent();
     updatePositionLines();
     addSessionMarkers();
 
     const last=state.candles[state.candles.length-1];
+
     $("lastPrice").textContent=fmtPrice(last.close);
     $("lastUpdate").textContent=new Date(last.time*1000).toLocaleString();
   }
@@ -636,6 +702,7 @@
       const represented=Date.UTC(
         +p.year,+p.month-1,+p.day,+p.hour,+p.minute,+p.second
       );
+
       guess+=target-represented;
     }
 
@@ -786,6 +853,7 @@
 
     ws.onopen=()=>{
       setStatus("اتصال زنده برقرار","connected");
+
       ws.send(JSON.stringify({
         method:"SUBSCRIBE",
         params:[`trade@${state.symbol}`],
@@ -876,8 +944,42 @@
 
     if($("emaToggle").checked){
       const k=2/(getEmaPeriod()+1);
-      state.emaLast=state.emaLast==null?price:price*k+state.emaLast*(1-k);
-      state.emaSeries.update({time:last.time,value:state.emaLast});
+
+      state.emaLast=state.emaLast==null
+        ? price
+        : price*k+state.emaLast*(1-k);
+
+      state.emaSeries.update({
+        time:last.time,
+        value:state.emaLast
+      });
+    }
+
+    // Update SMMA from the previous candle's SMMA value.
+    // This avoids recalculating the entire historical series on every tick.
+    if($("smmaToggle").checked){
+      const period=getSmmaPeriod();
+
+      if(isNewCandle){
+        state.smmaPrevious=state.smmaLast;
+      }
+
+      if(
+        state.candles.length>=period &&
+        Number.isFinite(state.smmaPrevious)
+      ){
+        state.smmaLast=(
+          state.smmaPrevious*(period-1)+last.close
+        )/period;
+
+        state.smmaSeries.update({
+          time:last.time,
+          value:state.smmaLast
+        });
+
+      }else if(state.candles.length>=period){
+        refreshSmma();
+      }
     }
 
     $("lastPrice").textContent=fmtPrice(price);
@@ -1288,6 +1390,9 @@
     state.volumeSeries.setData([]);
     state.emaSeries.setData([]);
     state.emaLast=null;
+    state.smmaSeries.setData([]);
+    state.smmaLast=null;
+    state.smmaPrevious=null;
 
     $("lastPrice").textContent="—";
     $("lastUpdate").textContent="—";
@@ -1317,6 +1422,9 @@
 
   $("emaToggle").addEventListener("change",refreshEma);
   $("emaPeriod").addEventListener("change",refreshEma);
+
+  $("smmaToggle").addEventListener("change",refreshSmma);
+  $("smmaPeriod").addEventListener("change",refreshSmma);
 
   $("longMeasureBtn").addEventListener("click",()=>{
     state.toolMode="long";

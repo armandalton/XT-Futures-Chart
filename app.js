@@ -1,10 +1,11 @@
-
 (() => {
   "use strict";
 
   const API = "https://xt-chart-proxy.arman8256.workers.dev/future/market/v1/public";
   const WS_URL = "wss://fstream.xt.com/ws/market";
   const INTERVAL_MS = {"1m":60000,"5m":300000,"15m":900000,"30m":1800000,"1h":3600000,"4h":14400000,"1d":86400000};
+  const POSITION_STOP_PERCENT = 0.34;
+  const POSITION_RR = 3;
   const $ = id => document.getElementById(id);
 
   const state = {
@@ -124,8 +125,8 @@
 
     const risk = Math.abs(entry - stop);
     const target = state.direction === "long"
-      ? entry + risk * 2.2
-      : entry - risk * 2.2;
+      ? entry + risk * POSITION_RR
+      : entry - risk * POSITION_RR;
 
     if (!Number.isFinite(target) || target <= 0) return;
 
@@ -269,6 +270,13 @@
   chartEl.appendChild(fibSvg);
   state.fibSvg=fibSvg;
 
+  // Tokyo session high/low overlay.
+  const tokyoSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  tokyoSvg.setAttribute("class","tokyo-range-overlay");
+  tokyoSvg.setAttribute("aria-hidden","true");
+  tokyoSvg.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;overflow:hidden;";
+  chartEl.appendChild(tokyoSvg);
+
   function clearFib(){
     state.fibPoints=[];
     fibSvg.innerHTML="";
@@ -332,6 +340,7 @@
     positionStopDragHandle();
     positionTargetDragHandle();
     renderFib();
+    renderTokyoRangeLines();
   });
 
   chart.priceScale("volume").applyOptions({scaleMargins:{top:0.82,bottom:0},visible:false});
@@ -341,6 +350,7 @@
     positionStopDragHandle();
     positionTargetDragHandle();
     renderFib();
+    renderTokyoRangeLines();
   }).observe(chartEl);
 
   function setStatus(message,kind="") {
@@ -671,6 +681,7 @@
     chart.timeScale().fitContent();
     updatePositionLines();
     addSessionMarkers();
+    renderTokyoRangeLines();
 
     const last=state.candles[state.candles.length-1];
 
@@ -707,6 +718,77 @@
     }
 
     return Math.floor(guess/1000);
+  }
+
+  // Tokyo high/low lines: session open to next session open.
+  function renderTokyoRangeLines(){
+    tokyoSvg.innerHTML="";
+    if(!state.candles.length)return;
+
+    const times=state.candles.map(c=>c.time);
+    const first=times[0],last=times[times.length-1];
+    const ns="http://www.w3.org/2000/svg";
+    const plotWidth=chart.timeScale().width()||Math.max(0,chartEl.clientWidth-60);
+
+    const lowerBound=target=>{
+      let low=0,high=times.length;
+      while(low<high){
+        const mid=(low+high)>>1;
+        if(times[mid]<target)low=mid+1;
+        else high=mid;
+      }
+      return low;
+    };
+
+    const draw=(x1,x2,price,color)=>{
+      const y=state.candleSeries.priceToCoordinate(price);
+      if(!Number.isFinite(x1)||!Number.isFinite(x2)||!Number.isFinite(y)||x2<=x1)return;
+
+      const line=document.createElementNS(ns,"line");
+      line.setAttribute("x1",x1);
+      line.setAttribute("x2",x2);
+      line.setAttribute("y1",y);
+      line.setAttribute("y2",y);
+      line.setAttribute("stroke",color);
+      line.setAttribute("stroke-width","1.7");
+      line.setAttribute("opacity","0.95");
+      tokyoSvg.appendChild(line);
+    };
+
+    const firstDay=Math.floor(first/86400)*86400-86400;
+    const lastDay=Math.floor(last/86400)*86400+86400;
+
+    for(let day=firstDay;day<=lastDay;day+=86400){
+      const start=localTimeToUtc(new Date(day*1000),"Asia/Tokyo",9,0);
+      const end=localTimeToUtc(new Date(day*1000),"Asia/Tokyo",15,0);
+      const nextStart=localTimeToUtc(new Date((day+86400)*1000),"Asia/Tokyo",9,0);
+
+      if(end<first||start>last)continue;
+
+      const startIndex=lowerBound(start);
+      const endIndex=lowerBound(end);
+
+      if(startIndex>=times.length||startIndex>=endIndex)continue;
+
+      const candles=state.candles.slice(startIndex,endIndex);
+      if(!candles.length)continue;
+
+      const high=Math.max(...candles.map(c=>c.high));
+      const low=Math.min(...candles.map(c=>c.low));
+
+      const x1=start<=first
+        ? 0
+        : chart.timeScale().timeToCoordinate(times[startIndex]);
+
+      const nextIndex=lowerBound(nextStart);
+
+      const x2=nextIndex<times.length
+        ? chart.timeScale().timeToCoordinate(times[nextIndex])
+        : plotWidth;
+
+      draw(x1,x2,high,"#e4b34f");
+      draw(x1,x2,low,"#55c7ff");
+    }
   }
 
   // Session markers:
@@ -942,6 +1024,9 @@
       addSessionMarkers();
     }
 
+    // Refresh Tokyo range levels on every live tick.
+    renderTokyoRangeLines();
+
     if($("emaToggle").checked){
       const k=2/(getEmaPeriod()+1);
 
@@ -1078,7 +1163,7 @@
     updatePositionLines();
   }
 
-  // Chart entry: target is 2.2R.
+  // Position defaults: stop distance 0.34% from entry and target at 3R.
   function measureAtPrice(entry, selectedCandleTime){
     const selectedTime=typeof selectedCandleTime==="number"
       ? Math.floor(selectedCandleTime)
@@ -1095,61 +1180,26 @@
       return false;
     }
 
-    const selectedIndex=state.candles.findIndex(c=>Number(c.time)===selectedTime);
-
-    if(selectedIndex<0){
+    if(!state.candles.some(c=>Number(c.time)===selectedTime)){
       $("dataStatus").textContent="خطا: کندل انتخاب‌شده در تاریخچه پیدا نشد. پس از تکمیل تاریخچه دوباره تلاش کن.";
       return false;
     }
 
-    if(selectedIndex<6){
-      $("dataStatus").textContent="خطا: برای محاسبه استاپ باید ۶ کندل قبل از کندل انتخاب‌شده موجود باشد.";
-      return false;
-    }
-
-    const previousSix=state.candles.slice(selectedIndex-6,selectedIndex);
-
-    if(previousSix.length!==6 || previousSix.some(c=>
-      !Number.isFinite(Number(c.high)) ||
-      !Number.isFinite(Number(c.low)) ||
-      Number(c.high)<=0 ||
-      Number(c.low)<=0 ||
-      Number(c.high)<Number(c.low)
-    )){
-      $("dataStatus").textContent="خطا: اطلاعات High/Low شش کندل قبلی معتبر یا کامل نیست.";
+    if(!Number.isFinite(entry)||entry<=0){
+      $("dataStatus").textContent="خطا: قیمت ورود معتبر نیست.";
       return false;
     }
 
     const isLong=state.direction==="long";
-
-    const extreme=isLong
-      ? Math.min(...previousSix.map(c=>Number(c.low)))
-      : Math.max(...previousSix.map(c=>Number(c.high)));
-
-    const stop=isLong
-      ? extreme*(1-0.002)
-      : extreme*(1+0.002);
+    const stop=entry*(isLong
+      ? 1-POSITION_STOP_PERCENT/100
+      : 1+POSITION_STOP_PERCENT/100);
 
     const riskDistance=Math.abs(entry-stop);
+    const target=entry+(isLong?1:-1)*riskDistance*POSITION_RR;
 
-    if(
-      !Number.isFinite(entry) ||
-      entry<=0 ||
-      !Number.isFinite(stop) ||
-      stop<=0 ||
-      !Number.isFinite(riskDistance) ||
-      riskDistance<=0 ||
-      (isLong && stop>=entry) ||
-      (!isLong && stop<=entry)
-    ){
-      $("dataStatus").textContent="خطا: استاپ محاسبه‌شده در سمت معتبر ورود نیست؛ یک کندل دیگر انتخاب کن.";
-      return false;
-    }
-
-    const target=entry+(isLong?1:-1)*riskDistance*2.2;
-
-    if(!Number.isFinite(target)||target<=0){
-      $("dataStatus").textContent="خطا: قیمت تارگت معتبر نیست.";
+    if(!Number.isFinite(stop)||stop<=0||!Number.isFinite(target)||target<=0){
+      $("dataStatus").textContent="خطا: قیمت استاپ یا تارگت معتبر نیست.";
       return false;
     }
 
@@ -1160,9 +1210,8 @@
     updatePositionLines();
 
     const candleDate=new Date(selectedTime*1000).toLocaleString("fa-IR");
-
     $("dataStatus").textContent=
-      `ورود روی کندل ${candleDate} · استاپ از ۶ کندل قبلی با حاشیه ۰٫۲٪ · تارگت ثابت ۲٫۲R`;
+      `ورود روی کندل ${candleDate} · فاصله استاپ ${POSITION_STOP_PERCENT.toFixed(2)}٪ · تارگت ${POSITION_RR}R`;
 
     return true;
   }
@@ -1402,6 +1451,7 @@
 
     updatePositionLines();
     clearFib();
+    tokyoSvg.innerHTML="";
 
     loadTicker();
     connectLive();

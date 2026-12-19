@@ -250,7 +250,7 @@
     if(event&&tpDragHandle.hasPointerCapture?.(event.pointerId)){
       try{
         tpDragHandle.releasePointerCapture(event.pointerId);
-      }catch{}
+              }catch{}
     }
 
     positionTargetDragHandle();
@@ -262,20 +262,33 @@
     tpDragging=false;
     tpDragHandle.classList.remove("dragging");
   });
+      }catch{}
+    }
 
-  // Fibonacci retracement.
+    positionTargetDragHandle();
+  }
+
+  tpDragHandle.addEventListener("pointerup",stopTargetDragging);
+  tpDragHandle.addEventListener("pointercancel",stopTargetDragging);
+  tpDragHandle.addEventListener("lostpointercapture",()=>{
+    tpDragging=false;
+    tpDragHandle.classList.remove("dragging");
+  });  // Fibonacci retracement.
   const fibSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   fibSvg.setAttribute("class","fib-overlay");
   fibSvg.setAttribute("aria-hidden","true");
   chartEl.appendChild(fibSvg);
   state.fibSvg=fibSvg;
 
-  // Tokyo session high/low overlay.
-  const tokyoSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  tokyoSvg.setAttribute("class","tokyo-range-overlay");
-  tokyoSvg.setAttribute("aria-hidden","true");
-  tokyoSvg.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;overflow:hidden;";
-  chartEl.appendChild(tokyoSvg);
+  // Optimized Tokyo range overlay: canvas + precomputed cache.
+  const tokyoCanvas=document.createElement("canvas");
+  tokyoCanvas.className="tokyo-range-overlay";
+  tokyoCanvas.setAttribute("aria-hidden","true");
+  tokyoCanvas.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;";
+  chartEl.appendChild(tokyoCanvas);
+
+  const tokyoCtx=tokyoCanvas.getContext("2d",{alpha:true});
+  let tokyoRanges=[];
 
   function clearFib(){
     state.fibPoints=[];
@@ -497,8 +510,7 @@
       const yearStart=Math.floor((Date.now()-365*86400000)/1000);
       const step=INTERVAL_MS[state.interval];
       const maxPages=Math.min(Math.ceil(365*86400000/(step*1500))+8,500);
-
-      rows=rows.filter(c=>c.time>=yearStart).sort((a,b)=>a.time-b.time);
+            rows=rows.filter(c=>c.time>=yearStart).sort((a,b)=>a.time-b.time);
 
       if(rows.length){
         state.candles=rows;
@@ -681,7 +693,9 @@
     chart.timeScale().fitContent();
     updatePositionLines();
     addSessionMarkers();
-    renderTokyoRangeLines();
+
+    // Rebuild Tokyo cache only when the full candle history is rendered.
+    buildTokyoRangeCache();
 
     const last=state.candles[state.candles.length-1];
 
@@ -720,82 +734,175 @@
     return Math.floor(guess/1000);
   }
 
-  // Tokyo high/low lines: session open to next session open.
-  function renderTokyoRangeLines(){
-    tokyoSvg.innerHTML="";
-    if(!state.candles.length)return;
+  // Build once from historical candles; never scan candles while panning or zooming.
+  function buildTokyoRangeCache(){
+    tokyoRanges=[];
 
-    const times=state.candles.map(c=>c.time);
-    const first=times[0],last=times[times.length-1];
-    const ns="http://www.w3.org/2000/svg";
-    const plotWidth=chart.timeScale().width()||Math.max(0,chartEl.clientWidth-60);
+    if(!state.candles.length){
+      renderTokyoRangeLines();
+      return;
+    }
+
+    const candles=state.candles;
+    const firstTime=candles[0].time;
+    const lastTime=candles[candles.length-1].time;
 
     const lowerBound=target=>{
-      let low=0,high=times.length;
+      let low=0,high=candles.length;
+
       while(low<high){
         const mid=(low+high)>>1;
-        if(times[mid]<target)low=mid+1;
+        if(candles[mid].time<target)low=mid+1;
         else high=mid;
       }
+
       return low;
     };
 
-    const draw=(x1,x2,price,color)=>{
-      const y=state.candleSeries.priceToCoordinate(price);
-      if(!Number.isFinite(x1)||!Number.isFinite(x2)||!Number.isFinite(y)||x2<=x1)return;
+    const firstDate=new Date(firstTime*1000-86400000);
+    const lastDate=new Date(lastTime*1000+86400000);
 
-      const line=document.createElementNS(ns,"line");
-      line.setAttribute("x1",x1);
-      line.setAttribute("x2",x2);
-      line.setAttribute("y1",y);
-      line.setAttribute("y2",y);
-      line.setAttribute("stroke",color);
-      line.setAttribute("stroke-width","1.7");
-      line.setAttribute("opacity","0.95");
-      tokyoSvg.appendChild(line);
-    };
+    let day=Date.UTC(
+      firstDate.getUTCFullYear(),
+      firstDate.getUTCMonth(),
+      firstDate.getUTCDate()
+    );
 
-    const firstDay=Math.floor(first/86400)*86400-86400;
-    const lastDay=Math.floor(last/86400)*86400+86400;
+    const lastDay=Date.UTC(
+      lastDate.getUTCFullYear(),
+      lastDate.getUTCMonth(),
+      lastDate.getUTCDate()
+    );
 
-    for(let day=firstDay;day<=lastDay;day+=86400){
-      const start=localTimeToUtc(new Date(day*1000),"Asia/Tokyo",9,0);
-      const end=localTimeToUtc(new Date(day*1000),"Asia/Tokyo",15,0);
-      const nextStart=localTimeToUtc(new Date((day+86400)*1000),"Asia/Tokyo",9,0);
+    for(;day<=lastDay;day+=86400000){
+      const date=new Date(day);
+      const nextDate=new Date(day+86400000);
 
-      if(end<first||start>last)continue;
+      const start=localTimeToUtc(date,"Asia/Tokyo",9,0);
+      const end=localTimeToUtc(date,"Asia/Tokyo",15,0);
+      const nextStart=localTimeToUtc(nextDate,"Asia/Tokyo",9,0);
 
-      const startIndex=lowerBound(start);
-      const endIndex=lowerBound(end);
+      if(end<=firstTime||start>lastTime)continue;
 
-      if(startIndex>=times.length||startIndex>=endIndex)continue;
+      const from=lowerBound(start);
+      const to=lowerBound(end);
 
-      const candles=state.candles.slice(startIndex,endIndex);
-      if(!candles.length)continue;
+      if(from>=to||from>=candles.length)continue;
 
-      const high=Math.max(...candles.map(c=>c.high));
-      const low=Math.min(...candles.map(c=>c.low));
+      let high=-Infinity;
+      let low=Infinity;
 
-      const x1=start<=first
-        ? 0
-        : chart.timeScale().timeToCoordinate(times[startIndex]);
+      for(let i=from;i<to;i++){
+        if(candles[i].high>high)high=candles[i].high;
+        if(candles[i].low<low)low=candles[i].low;
+      }
 
-      const nextIndex=lowerBound(nextStart);
+      if(!Number.isFinite(high)||!Number.isFinite(low))continue;
 
-      const x2=nextIndex<times.length
-        ? chart.timeScale().timeToCoordinate(times[nextIndex])
-        : plotWidth;
-
-      draw(x1,x2,high,"#e4b34f");
-      draw(x1,x2,low,"#55c7ff");
+      tokyoRanges.push({
+        start,
+        end,
+        nextStart,
+        firstTime:candles[from].time,
+        high,
+        low
+      });
     }
+
+    renderTokyoRangeLines();
   }
 
-  // Session markers:
-  // Start: session name + upward arrow.
-  // End: session name + downward arrow.
-  // 10 candles before: arrow only.
-  // 20 candles before: circle only.
+  // Update the currently active Tokyo range from the live candle only.
+  function updateActiveTokyoRange(candle){
+    if(!tokyoRanges.length||!candle)return false;
+
+    let low=0,high=tokyoRanges.length;
+
+    while(low<high){
+      const mid=(low+high)>>1;
+
+      if(tokyoRanges[mid].start<=candle.time)low=mid+1;
+      else high=mid;
+    }
+
+    const range=tokyoRanges[low-1];
+
+    if(!range||candle.time<range.start||candle.time>=range.end)return false;
+
+    let changed=false;
+
+    if(candle.high>range.high){
+      range.high=candle.high;
+      changed=true;
+    }
+
+    if(candle.low<range.low){
+      range.low=candle.low;
+      changed=true;
+    }
+
+    return changed;
+  }
+
+  // Draw cached levels only. No candle-array mapping, slicing, or scanning here.
+  function renderTokyoRangeLines(){
+    if(!tokyoCtx)return;
+
+    const width=chartEl.clientWidth;
+    const height=chartEl.clientHeight;
+    const dpr=window.devicePixelRatio||1;
+
+    if(!width||!height)return;
+
+    const pixelWidth=Math.round(width*dpr);
+    const pixelHeight=Math.round(height*dpr);
+
+    if(tokyoCanvas.width!==pixelWidth||tokyoCanvas.height!==pixelHeight){
+      tokyoCanvas.width=pixelWidth;
+      tokyoCanvas.height=pixelHeight;
+      tokyoCanvas.style.width=width+"px";
+      tokyoCanvas.style.height=height+"px";
+    }
+
+    tokyoCtx.setTransform(dpr,0,0,dpr,0,0);
+    tokyoCtx.clearRect(0,0,width,height);
+
+    if(!tokyoRanges.length)return;
+
+    const plotWidth=chart.timeScale().width()||Math.max(0,width-60);
+
+    tokyoCtx.lineWidth=1.5;
+    tokyoCtx.setLineDash([]);
+
+    for(const range of tokyoRanges){
+      const startX=chart.timeScale().timeToCoordinate(range.firstTime);
+      const endX=chart.timeScale().timeToCoordinate(range.nextStart);
+
+      const x1=Number.isFinite(startX)?Math.max(0,startX):0;
+      const x2=Number.isFinite(endX)?Math.min(plotWidth,endX):plotWidth;
+
+      if(x2<=0||x1>=plotWidth||x2<=x1)continue;
+
+      const highY=state.candleSeries.priceToCoordinate(range.high);
+      const lowY=state.candleSeries.priceToCoordinate(range.low);
+
+      if(Number.isFinite(highY)){
+        tokyoCtx.beginPath();
+        tokyoCtx.strokeStyle="#e4b34f";
+        tokyoCtx.moveTo(x1,highY);
+        tokyoCtx.lineTo(x2,highY);
+        tokyoCtx.stroke();
+      }
+
+      if(Number.isFinite(lowY)){
+        tokyoCtx.beginPath();
+        tokyoCtx.strokeStyle="#55c7ff";
+        tokyoCtx.moveTo(x1,lowY);
+        tokyoCtx.lineTo(x2,lowY);
+        tokyoCtx.stroke();
+      }
+    }
+  }  // Session markers: keep only session start and end markers.
   function addSessionMarkers(){
     if(!state.candles.length)return;
 
@@ -836,7 +943,6 @@
         const sessionStart=localTimeToUtc(date,cfg.zone,...cfg.start);
         const sessionEnd=localTimeToUtc(date,cfg.zone,...cfg.end);
 
-        // Session start marker.
         if(sessionStart>=first&&sessionStart<=last){
           const startIndex=findCandleIndex(sessionStart);
 
@@ -848,34 +954,9 @@
               shape:"arrowUp",
               text:cfg.label
             });
-
-            // 10 candles before: arrow only.
-            const tenIndex=startIndex-10;
-
-            if(tenIndex>=0){
-              markers.push({
-                time:times[tenIndex],
-                position:"aboveBar",
-                color:cfg.color,
-                shape:"arrowDown"
-              });
-            }
-
-            // 20 candles before: circle only.
-            const twentyIndex=startIndex-20;
-
-            if(twentyIndex>=0){
-              markers.push({
-                time:times[twentyIndex],
-                position:"aboveBar",
-                color:"#f5f7fa",
-                shape:"circle"
-              });
-            }
           }
         }
 
-        // Session end marker.
         if(sessionEnd>=first&&sessionEnd<=last){
           const endIndex=findCandleIndex(sessionEnd);
 
@@ -892,7 +973,6 @@
       }
     }
 
-    // Deduplicate markers without removing session labels.
     const uniqueMarkers=new Map();
 
     markers.forEach(marker=>{
@@ -900,7 +980,7 @@
         marker.time,
         marker.position,
         marker.shape,
-        marker.text||"offset"
+        marker.text||""
       ].join("|");
 
       if(!uniqueMarkers.has(key)){
@@ -1019,15 +1099,17 @@
       color:last.close>=last.open?"#20c99755":"#f0656555"
     });
 
-    // Refresh session markers when a new candle opens.
+    // Refresh markers only when a new candle opens.
     if(isNewCandle){
       addSessionMarkers();
     }
 
-    // Refresh Tokyo range levels on every live tick.
-    renderTokyoRangeLines();
+    // Update cached Tokyo high/low on each tick, but redraw only on candle change.
+    const tokyoChanged=updateActiveTokyoRange(last);
 
-    if($("emaToggle").checked){
+    if(isNewCandle&&tokyoChanged){
+      renderTokyoRangeLines();
+    }    if($("emaToggle").checked){
       const k=2/(getEmaPeriod()+1);
 
       state.emaLast=state.emaLast==null
@@ -1040,8 +1122,7 @@
       });
     }
 
-    // Update SMMA from the previous candle's SMMA value.
-    // This avoids recalculating the entire historical series on every tick.
+    // Incremental SMMA update.
     if($("smmaToggle").checked){
       const period=getSmmaPeriod();
 
@@ -1247,9 +1328,7 @@
       stop:Number.isFinite(stop)&&stop>0?stop:1.01,
       fee:0
     };
-  }
-
-  function saveCompound(){
+  }  function saveCompound(){
     localStorage.setItem(COMPOUND_KEY,JSON.stringify(compound));
   }
 
@@ -1429,8 +1508,12 @@
     $("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
 
     state.candles=[];
+    tokyoRanges=[];
 
-    // Clear existing markers without attaching a second marker primitive.
+    if(tokyoCtx){
+      tokyoCtx.clearRect(0,0,tokyoCanvas.width,tokyoCanvas.height);
+    }
+
     if(state.markers){
       state.markers.setMarkers([]);
     }
@@ -1451,7 +1534,7 @@
 
     updatePositionLines();
     clearFib();
-    tokyoSvg.innerHTML="";
+    renderTokyoRangeLines();
 
     loadTicker();
     connectLive();
@@ -1496,9 +1579,7 @@
     $("shortMeasureBtn").classList.remove("tool-active");
 
     $("dataStatus").textContent="فیبوناچی فعال است؛ نقطه اول موج و سپس نقطه دوم موج را روی نمودار انتخاب کن.";
-  });
-
-  $("shortMeasureBtn").addEventListener("click",()=>{
+  });  $("shortMeasureBtn").addEventListener("click",()=>{
     state.toolMode="short";
 
     setDirection("short");

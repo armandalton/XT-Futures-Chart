@@ -250,18 +250,6 @@
     if(event&&tpDragHandle.hasPointerCapture?.(event.pointerId)){
       try{
         tpDragHandle.releasePointerCapture(event.pointerId);
-              }catch{}
-    }
-
-    positionTargetDragHandle();
-  }
-
-  tpDragHandle.addEventListener("pointerup",stopTargetDragging);
-  tpDragHandle.addEventListener("pointercancel",stopTargetDragging);
-  tpDragHandle.addEventListener("lostpointercapture",()=>{
-    tpDragging=false;
-    tpDragHandle.classList.remove("dragging");
-  });
       }catch{}
     }
 
@@ -273,22 +261,24 @@
   tpDragHandle.addEventListener("lostpointercapture",()=>{
     tpDragging=false;
     tpDragHandle.classList.remove("dragging");
-  });  // Fibonacci retracement.
+  });
+
+  // Fibonacci retracement.
   const fibSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   fibSvg.setAttribute("class","fib-overlay");
   fibSvg.setAttribute("aria-hidden","true");
   chartEl.appendChild(fibSvg);
   state.fibSvg=fibSvg;
 
-  // Optimized Tokyo range overlay: canvas + precomputed cache.
-  const tokyoCanvas=document.createElement("canvas");
-  tokyoCanvas.className="tokyo-range-overlay";
-  tokyoCanvas.setAttribute("aria-hidden","true");
-  tokyoCanvas.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;";
-  chartEl.appendChild(tokyoCanvas);
-
-  const tokyoCtx=tokyoCanvas.getContext("2d",{alpha:true});
-  let tokyoRanges=[];
+  // Independent New York 4-hour candle high/low overlay.
+  const ny4hCanvas=document.createElement("canvas");
+  ny4hCanvas.className="ny-4h-levels-overlay";
+  ny4hCanvas.setAttribute("aria-hidden","true");
+  ny4hCanvas.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;";
+  chartEl.appendChild(ny4hCanvas);
+  const ny4hCtx=ny4hCanvas.getContext("2d",{alpha:true});
+  let ny4hLevels=[];
+  let ny4hLoadToken=0;
 
   function clearFib(){
     state.fibPoints=[];
@@ -353,7 +343,7 @@
     positionStopDragHandle();
     positionTargetDragHandle();
     renderFib();
-    renderTokyoRangeLines();
+    renderNy4hLevels();
   });
 
   chart.priceScale("volume").applyOptions({scaleMargins:{top:0.82,bottom:0},visible:false});
@@ -363,7 +353,7 @@
     positionStopDragHandle();
     positionTargetDragHandle();
     renderFib();
-    renderTokyoRangeLines();
+    renderNy4hLevels();
   }).observe(chartEl);
 
   function setStatus(message,kind="") {
@@ -407,8 +397,7 @@
     url.searchParams.set("endTime",String(endMs));
     url.searchParams.set("limit",String(limit));
 
-    const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),20000);
+    const controller=new AbortController();    const timeout=setTimeout(()=>controller.abort(),20000);
 
     try {
       const response=await fetch(url,{signal:controller.signal,mode:"cors"});
@@ -694,8 +683,7 @@
     updatePositionLines();
     addSessionMarkers();
 
-    // Rebuild Tokyo cache only when the full candle history is rendered.
-    buildTokyoRangeCache();
+    renderNy4hLevels();
 
     const last=state.candles[state.candles.length-1];
 
@@ -734,175 +722,114 @@
     return Math.floor(guess/1000);
   }
 
-  // Build once from historical candles; never scan candles while panning or zooming.
-  function buildTokyoRangeCache(){
-    tokyoRanges=[];
+  function ny4hCacheKey(){
+    return `xtchart:${state.symbol}:4h:ny-levels-v1`;
+  }
 
-    if(!state.candles.length){
-      renderTokyoRangeLines();
-      return;
-    }
-
-    const candles=state.candles;
-    const firstTime=candles[0].time;
-    const lastTime=candles[candles.length-1].time;
-
-    const lowerBound=target=>{
-      let low=0,high=candles.length;
-
-      while(low<high){
-        const mid=(low+high)>>1;
-        if(candles[mid].time<target)low=mid+1;
-        else high=mid;
-      }
-
-      return low;
-    };
-
-    const firstDate=new Date(firstTime*1000-86400000);
-    const lastDate=new Date(lastTime*1000+86400000);
-
-    let day=Date.UTC(
-      firstDate.getUTCFullYear(),
-      firstDate.getUTCMonth(),
-      firstDate.getUTCDate()
-    );
-
-    const lastDay=Date.UTC(
-      lastDate.getUTCFullYear(),
-      lastDate.getUTCMonth(),
-      lastDate.getUTCDate()
-    );
-
-    for(;day<=lastDay;day+=86400000){
-      const date=new Date(day);
-      const nextDate=new Date(day+86400000);
-
-      const start=localTimeToUtc(date,"Asia/Tokyo",9,0);
-      const end=localTimeToUtc(date,"Asia/Tokyo",15,0);
-      const nextStart=localTimeToUtc(nextDate,"Asia/Tokyo",9,0);
-
-      if(end<=firstTime||start>lastTime)continue;
-
-      const from=lowerBound(start);
-      const to=lowerBound(end);
-
-      if(from>=to||from>=candles.length)continue;
-
-      let high=-Infinity;
-      let low=Infinity;
-
-      for(let i=from;i<to;i++){
-        if(candles[i].high>high)high=candles[i].high;
-        if(candles[i].low<low)low=candles[i].low;
-      }
-
-      if(!Number.isFinite(high)||!Number.isFinite(low))continue;
-
-      tokyoRanges.push({
-        start,
-        end,
-        nextStart,
-        firstTime:candles[from].time,
-        high,
-        low
+  async function readNy4hCache(){
+    try{
+      const db=await openDB();
+      return await new Promise(resolve=>{
+        const req=db.transaction("candles").objectStore("candles").get(ny4hCacheKey());
+        req.onsuccess=()=>resolve(Array.isArray(req.result)?req.result:[]);
+        req.onerror=()=>resolve([]);
       });
-    }
-
-    renderTokyoRangeLines();
+    }catch{return [];}
   }
 
-  // Update the currently active Tokyo range from the live candle only.
-  function updateActiveTokyoRange(candle){
-    if(!tokyoRanges.length||!candle)return false;
-
-    let low=0,high=tokyoRanges.length;
-
-    while(low<high){
-      const mid=(low+high)>>1;
-
-      if(tokyoRanges[mid].start<=candle.time)low=mid+1;
-      else high=mid;
-    }
-
-    const range=tokyoRanges[low-1];
-
-    if(!range||candle.time<range.start||candle.time>=range.end)return false;
-
-    let changed=false;
-
-    if(candle.high>range.high){
-      range.high=candle.high;
-      changed=true;
-    }
-
-    if(candle.low<range.low){
-      range.low=candle.low;
-      changed=true;
-    }
-
-    return changed;
+  async function writeNy4hCache(rows){
+    try{
+      const db=await openDB();
+      await new Promise(resolve=>{
+        const tx=db.transaction("candles","readwrite");
+        tx.objectStore("candles").put(rows,ny4hCacheKey());
+        tx.oncomplete=resolve; tx.onerror=resolve; tx.onabort=resolve;
+      });
+    }catch(e){console.warn("NY 4h cache write failed",e);}
   }
 
-  // Draw cached levels only. No candle-array mapping, slicing, or scanning here.
-  function renderTokyoRangeLines(){
-    if(!tokyoCtx)return;
-
-    const width=chartEl.clientWidth;
-    const height=chartEl.clientHeight;
-    const dpr=window.devicePixelRatio||1;
-
+  function renderNy4hLevels(){
+    const width=chartEl.clientWidth,height=chartEl.clientHeight,dpr=window.devicePixelRatio||1;
     if(!width||!height)return;
-
-    const pixelWidth=Math.round(width*dpr);
-    const pixelHeight=Math.round(height*dpr);
-
-    if(tokyoCanvas.width!==pixelWidth||tokyoCanvas.height!==pixelHeight){
-      tokyoCanvas.width=pixelWidth;
-      tokyoCanvas.height=pixelHeight;
-      tokyoCanvas.style.width=width+"px";
-      tokyoCanvas.style.height=height+"px";
+    const pw=Math.round(width*dpr),ph=Math.round(height*dpr);
+    if(ny4hCanvas.width!==pw||ny4hCanvas.height!==ph){
+      ny4hCanvas.width=pw; ny4hCanvas.height=ph;
+      ny4hCanvas.style.width=width+"px"; ny4hCanvas.style.height=height+"px";
     }
-
-    tokyoCtx.setTransform(dpr,0,0,dpr,0,0);
-    tokyoCtx.clearRect(0,0,width,height);
-
-    if(!tokyoRanges.length)return;
-
+    ny4hCtx.setTransform(dpr,0,0,dpr,0,0);
+    ny4hCtx.clearRect(0,0,width,height);
+    if(!ny4hLevels.length)return;
     const plotWidth=chart.timeScale().width()||Math.max(0,width-60);
-
-    tokyoCtx.lineWidth=1.5;
-    tokyoCtx.setLineDash([]);
-
-    for(const range of tokyoRanges){
-      const startX=chart.timeScale().timeToCoordinate(range.firstTime);
-      const endX=chart.timeScale().timeToCoordinate(range.nextStart);
-
-      const x1=Number.isFinite(startX)?Math.max(0,startX):0;
-      const x2=Number.isFinite(endX)?Math.min(plotWidth,endX):plotWidth;
-
+    const visible=chart.timeScale().getVisibleRange();
+    if(!visible)return;
+    ny4hCtx.lineWidth=1.5;
+    ny4hCtx.setLineDash([]);
+    for(const level of ny4hLevels){
+      const lineStart=level.endTime;
+      const lineEnd=level.endTime+86400;
+      if(lineEnd<visible.from||lineStart>visible.to)continue;
+      const sx=chart.timeScale().timeToCoordinate(lineStart);
+      const ex=chart.timeScale().timeToCoordinate(lineEnd);
+      const x1=Math.max(0,Number.isFinite(sx)?sx:0);
+      const x2=Math.min(plotWidth,Number.isFinite(ex)?ex:plotWidth);
       if(x2<=0||x1>=plotWidth||x2<=x1)continue;
-
-      const highY=state.candleSeries.priceToCoordinate(range.high);
-      const lowY=state.candleSeries.priceToCoordinate(range.low);
-
-      if(Number.isFinite(highY)){
-        tokyoCtx.beginPath();
-        tokyoCtx.strokeStyle="#e4b34f";
-        tokyoCtx.moveTo(x1,highY);
-        tokyoCtx.lineTo(x2,highY);
-        tokyoCtx.stroke();
+      const hy=state.candleSeries.priceToCoordinate(level.high);
+      const ly=state.candleSeries.priceToCoordinate(level.low);
+      if(Number.isFinite(hy)){
+        ny4hCtx.beginPath(); ny4hCtx.strokeStyle="#e4b34f";
+        ny4hCtx.moveTo(x1,hy); ny4hCtx.lineTo(x2,hy); ny4hCtx.stroke();
       }
-
-      if(Number.isFinite(lowY)){
-        tokyoCtx.beginPath();
-        tokyoCtx.strokeStyle="#55c7ff";
-        tokyoCtx.moveTo(x1,lowY);
-        tokyoCtx.lineTo(x2,lowY);
-        tokyoCtx.stroke();
+      if(Number.isFinite(ly)){
+        ny4hCtx.beginPath(); ny4hCtx.strokeStyle="#55c7ff";
+        ny4hCtx.moveTo(x1,ly); ny4hCtx.lineTo(x2,ly); ny4hCtx.stroke();
       }
     }
-  }  // Session markers: keep only session start and end markers.
+  }
+
+  async function loadNy4hLevels(){
+    const token=++ny4hLoadToken;
+    const symbol=state.symbol;
+    try{
+      let rows=await readNy4hCache();
+      if(token!==ny4hLoadToken||symbol!==state.symbol)return;
+      const minTime=Math.floor((Date.now()-365*86400000)/1000);
+      rows=rows.filter(c=>c.time>=minTime).sort((a,b)=>a.time-b.time);
+      if(rows.length){
+        ny4hLevels=rows.filter(c=>{
+          const closeTime=c.time+14400;
+          const d=new Date(closeTime*1000);
+          return d.getUTCHours()===8&&d.getUTCMinutes()===0&&closeTime<=Math.floor(Date.now()/1000);
+        }).map(c=>({endTime:c.time+14400,high:c.high,low:c.low}));
+        renderNy4hLevels();
+      }      let endMs=Date.now(),page=0,oldestSeen=Infinity;
+      let all=rows.slice();
+      while(page<3){
+        const batch=await fetchKlines(symbol,"4h",endMs,1500);
+        if(token!==ny4hLoadToken||symbol!==state.symbol)return;
+        if(!batch.length)break;
+        const sorted=batch.sort((a,b)=>a.time-b.time);
+        const oldest=sorted[0].time;
+        if(oldest>=oldestSeen)break;
+        oldestSeen=oldest;
+        const nowSec=Math.floor(Date.now()/1000);
+        all=mergeCandles(all,sorted).filter(c=>c.time>=minTime&&c.time+14400<=nowSec);
+        if(oldest<=minTime||batch.length<1500)break;
+        endMs=oldest*1000-1; page++;
+        await new Promise(r=>setTimeout(r,120));
+      }
+      all=all.filter(c=>c.time+14400<=Math.floor(Date.now()/1000)).sort((a,b)=>a.time-b.time);
+      await writeNy4hCache(all);
+      if(token!==ny4hLoadToken||symbol!==state.symbol)return;
+      ny4hLevels=all.filter(c=>{
+        const closeTime=c.time+14400;
+        const d=new Date(closeTime*1000);
+        return d.getUTCHours()===8&&d.getUTCMinutes()===0;
+      }).map(c=>({endTime:c.time+14400,high:c.high,low:c.low}));
+      renderNy4hLevels();
+    }catch(e){console.warn("NY 4h levels unavailable",e);}
+  }
+
+  // Session markers: keep only session start and end markers.
   function addSessionMarkers(){
     if(!state.candles.length)return;
 
@@ -1104,12 +1031,7 @@
       addSessionMarkers();
     }
 
-    // Update cached Tokyo high/low on each tick, but redraw only on candle change.
-    const tokyoChanged=updateActiveTokyoRange(last);
-
-    if(isNewCandle&&tokyoChanged){
-      renderTokyoRangeLines();
-    }    if($("emaToggle").checked){
+    if($("emaToggle").checked){
       const k=2/(getEmaPeriod()+1);
 
       state.emaLast=state.emaLast==null
@@ -1193,12 +1115,19 @@
       ["stopLine",stop,"#f06565","Stop"],
       ["targetLine",target,"#20c997","Target"]
     ]){
+      const valid=Number.isFinite(value)&&value>0;
+      const previous=state[key+"Value"];
+
+      if(valid&&previous===value&&state[key])continue;
+      if(!valid&& !state[key])continue;
+
       if(state[key]){
         state.candleSeries.removePriceLine(state[key]);
         state[key]=null;
       }
 
-      if(Number.isFinite(value)&&value>0){
+      state[key+"Value"]=valid?value:null;
+      if(valid){
         state[key]=state.candleSeries.createPriceLine({
           price:value,
           color,
@@ -1232,7 +1161,6 @@
 
     positionStopDragHandle();
     positionTargetDragHandle();
-    renderFib();
   }
 
   function setDirection(direction){
@@ -1271,8 +1199,7 @@
       return false;
     }
 
-    const isLong=state.direction==="long";
-    const stop=entry*(isLong
+    const isLong=state.direction==="long";    const stop=entry*(isLong
       ? 1-POSITION_STOP_PERCENT/100
       : 1+POSITION_STOP_PERCENT/100);
 
@@ -1328,7 +1255,9 @@
       stop:Number.isFinite(stop)&&stop>0?stop:1.01,
       fee:0
     };
-  }  function saveCompound(){
+  }
+
+  function saveCompound(){
     localStorage.setItem(COMPOUND_KEY,JSON.stringify(compound));
   }
 
@@ -1508,11 +1437,9 @@
     $("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
 
     state.candles=[];
-    tokyoRanges=[];
-
-    if(tokyoCtx){
-      tokyoCtx.clearRect(0,0,tokyoCanvas.width,tokyoCanvas.height);
-    }
+    ny4hLoadToken++;
+    ny4hLevels=[];
+    ny4hCtx.clearRect(0,0,ny4hCanvas.width,ny4hCanvas.height);
 
     if(state.markers){
       state.markers.setMarkers([]);
@@ -1534,10 +1461,10 @@
 
     updatePositionLines();
     clearFib();
-    renderTokyoRangeLines();
 
     loadTicker();
     connectLive();
+    loadNy4hLevels();
     loadOneYear();
   }
 

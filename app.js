@@ -1,387 +1,293 @@
-(() => {
-  "use strict";
-
-  const API = "https://xt-chart-proxy.arman8256.workers.dev/future/market/v1/public";
-  const WS_URL = "wss://fstream.xt.com/ws/market";
-  const INTERVAL_MS = {"1m":60000,"5m":300000,"15m":900000,"30m":1800000,"1h":3600000,"4h":14400000,"1d":86400000};
-  const POSITION_STOP_PERCENT = 0.34;
-  const POSITION_RR = 3;
-  const $ = id => document.getElementById(id);
-
-  const state = {
-    symbol:"btc_usdt", interval:"5m", candles:[], direction:"long", socket:null,
-    reconnectTimer:null, pingTimer:null, candleSeries:null, volumeSeries:null,
-    emaSeries:null, emaLast:null, smmaSeries:null, smmaLast:null, smmaPrevious:null,
-    entryLine:null, stopLine:null, targetLine:null,
-    markers:null, db:null, loading:false, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
-  };
-
-  const chartEl = $("chart");
-  const chart = LightweightCharts.createChart(chartEl, {
-    layout:{background:{type:"solid",color:"#111c2e"},textColor:"#aab8ca",fontFamily:"Inter, sans-serif"},
-    grid:{vertLines:{color:"#1e2b40"},horzLines:{color:"#1e2b40"}},
-    rightPriceScale:{borderColor:"#34445b"},
-    timeScale:{borderColor:"#34445b",timeVisible:true,secondsVisible:false},
-    crosshair:{mode:LightweightCharts.CrosshairMode.Normal},
-    localization:{locale:"en-US"}
-  });
-
-  state.candleSeries = chart.addSeries(LightweightCharts.CandlestickSeries, {
-    upColor:"#20c997",downColor:"#f06565",borderUpColor:"#20c997",borderDownColor:"#f06565",wickUpColor:"#20c997",wickDownColor:"#f06565"
-  });
-
-  state.volumeSeries = chart.addSeries(LightweightCharts.HistogramSeries, {
-    priceFormat:{type:"volume"},priceScaleId:"volume",lastValueVisible:false,priceLineVisible:false
-  });
-
-  state.emaSeries = chart.addSeries(LightweightCharts.LineSeries, {
-    color:"#f5c451",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"EMA 20",visible:false
-  });
-
-  state.smmaSeries = chart.addSeries(LightweightCharts.LineSeries, {
-    color:"#55c7ff",lineWidth:2,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:false,title:"SMMA 20",visible:false
-  });
-
-  // Draggable Stop Loss handle.
-  const slDragHandle = document.createElement("div");
-  slDragHandle.className = "sl-drag-handle";
-  slDragHandle.textContent = "SL ↕";
-  slDragHandle.title = "برای تغییر استاپ، بالا یا پایین بکش";
-  slDragHandle.style.display = "none";
-  chartEl.appendChild(slDragHandle);
-
-  let slDragging = false;
-
-  function positionStopDragHandle() {
-    const entry = Number($("entryInput").value);
-    const stop = Number($("stopInput").value);
-    const target = Number($("targetInput").value);
-
-    const valid =
-      Number.isFinite(entry) && entry > 0 &&
-      Number.isFinite(stop) && stop > 0 &&
-      Number.isFinite(target) && target > 0 &&
-      (state.direction === "long" ? stop < entry : stop > entry);
-
-    if (!valid) {
-      slDragHandle.style.display = "none";
-      return;
-    }
-
-    const y = state.candleSeries.priceToCoordinate(stop);
-
-    if (y === null || !Number.isFinite(y)) {
-      slDragHandle.style.display = "none";
-      return;
-    }
-
-    slDragHandle.style.display = "flex";
-    slDragHandle.style.top = `${y}px`;
-  }
-
-  slDragHandle.addEventListener("pointerdown", event => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    if (!Number.isFinite(Number($("entryInput").value))) return;
-
-    slDragging = true;
-    slDragHandle.classList.add("dragging");
-
-    try {
-      slDragHandle.setPointerCapture(event.pointerId);
-    } catch {}
-  });
-
-  slDragHandle.addEventListener("pointermove", event => {
-    if (!slDragging) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    const rect = chartEl.getBoundingClientRect();
-    const y = event.clientY - rect.top;
-    const price = state.candleSeries.coordinateToPrice(y);
-    const entry = Number($("entryInput").value);
-
-    if (
-      !Number.isFinite(price) ||
-      !Number.isFinite(entry) ||
-      entry <= 0 ||
-      price <= 0
-    ) return;
-
-    const minimumGap = entry * 0.00000001;
-
-    let stop;
-
-    if (state.direction === "long") {
-      stop = Math.min(price, entry - minimumGap);
-    } else {
-      stop = Math.max(price, entry + minimumGap);
-    }
-
-    if (!Number.isFinite(stop) || stop <= 0) return;
-
-    const risk = Math.abs(entry - stop);
-    const target = state.direction === "long"
-      ? entry + risk * POSITION_RR
-      : entry - risk * POSITION_RR;
-
-    if (!Number.isFinite(target) || target <= 0) return;
-
-    $("stopInput").value = stop.toFixed(8);
-    $("targetInput").value = target.toFixed(8);
-
-    updatePositionLines();
-  });
-
-  function stopDragging(event) {
-    slDragging = false;
-    slDragHandle.classList.remove("dragging");
-
-    if (event && slDragHandle.hasPointerCapture?.(event.pointerId)) {
-      try {
-        slDragHandle.releasePointerCapture(event.pointerId);
-      } catch {}
-    }
-
-    positionStopDragHandle();
-  }
-
-  slDragHandle.addEventListener("pointerup", stopDragging);
-  slDragHandle.addEventListener("pointercancel", stopDragging);
-  slDragHandle.addEventListener("lostpointercapture", () => {
-    slDragging = false;
-    slDragHandle.classList.remove("dragging");
-  });
-
-  chart.timeScale().subscribeVisibleLogicalRangeChange(positionStopDragHandle);
-
-  // TP drag handle and live RR label.
-  const tpDragHandle=document.createElement("div");
-  tpDragHandle.className="tp-drag-handle";
-  tpDragHandle.textContent="TP ↕";
-  tpDragHandle.title="برای تغییر حد سود، بالا یا پایین بکش";
-  tpDragHandle.style.display="none";
-  chartEl.appendChild(tpDragHandle);
-
-  const rrBadge=document.createElement("div");
-  rrBadge.className="rr-live-badge";
-  rrBadge.style.display="none";
-  chartEl.appendChild(rrBadge);
-
-  let tpDragging=false;
-
-  function positionTargetDragHandle(){
-    const entry=Number($("entryInput").value);
-    const target=Number($("targetInput").value);
-    const stop=Number($("stopInput").value);
-
-    const valid=
-      Number.isFinite(entry)&&entry>0&&
-      Number.isFinite(target)&&target>0&&
-      Number.isFinite(stop)&&stop>0&&
-      (state.direction==="long"?target>entry:target<entry);
-
-    if(!valid){
-      tpDragHandle.style.display="none";
-      rrBadge.style.display="none";
-      return;
-    }
-
-    const y=state.candleSeries.priceToCoordinate(target);
-
-    if(y===null||!Number.isFinite(y)){
-      tpDragHandle.style.display="none";
-      rrBadge.style.display="none";
-      return;
-    }
-
-    tpDragHandle.style.display="flex";
-    tpDragHandle.style.top=y+"px";
-
-    const entryY=state.candleSeries.priceToCoordinate(entry);
-
-    if(entryY!==null&&Number.isFinite(entryY)){
-      rrBadge.style.display="block";
-      rrBadge.style.top=((entryY+y)/2)+"px";
-      rrBadge.textContent="RR "+(Math.abs(target-entry)/Math.abs(entry-stop)).toFixed(2);
-    }
-  }
-
-  tpDragHandle.addEventListener("pointerdown",event=>{
-    event.preventDefault();
-    event.stopPropagation();
-    tpDragging=true;
-    tpDragHandle.classList.add("dragging");
-
-    try{
-      tpDragHandle.setPointerCapture(event.pointerId);
-    }catch{}
-  });
-
-  tpDragHandle.addEventListener("pointermove",event=>{
-    if(!tpDragging)return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    const rect=chartEl.getBoundingClientRect();
-    const price=state.candleSeries.coordinateToPrice(event.clientY-rect.top);
-    const entry=Number($("entryInput").value);
-
-    if(!Number.isFinite(price)||price<=0||!Number.isFinite(entry)||entry<=0)return;
-
-    const target=state.direction==="long"
-      ? Math.max(price,entry*1.00000001)
-      : Math.min(price,entry*0.99999999);
-
-    if(!Number.isFinite(target)||target<=0)return;
-
-    $("targetInput").value=target.toFixed(8);
-    updatePositionLines();
-  });
-
-  function stopTargetDragging(event){
-    tpDragging=false;
-    tpDragHandle.classList.remove("dragging");
-
-    if(event&&tpDragHandle.hasPointerCapture?.(event.pointerId)){
-      try{
-        tpDragHandle.releasePointerCapture(event.pointerId);
-      }catch{}
-    }
-
-    positionTargetDragHandle();
-  }
-
-  tpDragHandle.addEventListener("pointerup",stopTargetDragging);
-  tpDragHandle.addEventListener("pointercancel",stopTargetDragging);
-  tpDragHandle.addEventListener("lostpointercapture",()=>{
-    tpDragging=false;
-    tpDragHandle.classList.remove("dragging");
-  });
-
-  // Fibonacci retracement.
-  const fibSvg=document.createElementNS("http://www.w3.org/2000/svg","svg");
-  fibSvg.setAttribute("class","fib-overlay");
-  fibSvg.setAttribute("aria-hidden","true");
-  chartEl.appendChild(fibSvg);
-  state.fibSvg=fibSvg;
-
-  // Independent New York 4-hour candle high/low overlay.
-  const ny4hCanvas=document.createElement("canvas");
-  ny4hCanvas.className="ny-4h-levels-overlay";
-  ny4hCanvas.setAttribute("aria-hidden","true");
-  ny4hCanvas.style.cssText="position:absolute;inset:0;width:100%;height:100%;z-index:14;pointer-events:none;";
-  chartEl.appendChild(ny4hCanvas);
-  const ny4hCtx=ny4hCanvas.getContext("2d",{alpha:true});
-  let ny4hLevels=[];
-  let ny4hLoadToken=0;
-
-  function clearFib(){
-    state.fibPoints=[];
-    fibSvg.innerHTML="";
-    $("fibMeasureBtn")?.classList.remove("tool-active");
-  }
-
-  function renderFib(){
-    fibSvg.innerHTML="";
-
-    if(state.fibPoints.length!==2||!state.candles.length)return;
-
-    const [a,b]=state.fibPoints;
-    const x1=chart.timeScale().timeToCoordinate(a.time);
-    const x2=chart.timeScale().timeToCoordinate(b.time);
-    const y1=state.candleSeries.priceToCoordinate(a.price);
-    const y2=state.candleSeries.priceToCoordinate(b.price);
-
-    if(![x1,x2,y1,y2].every(Number.isFinite))return;
-
-    const width=chartEl.clientWidth;
-    const ns="http://www.w3.org/2000/svg";
-
-    const anchor=document.createElementNS(ns,"line");
-    anchor.setAttribute("x1",x1);
-    anchor.setAttribute("y1",y1);
-    anchor.setAttribute("x2",x2);
-    anchor.setAttribute("y2",y2);
-    anchor.setAttribute("class","fib-anchor");
-    fibSvg.appendChild(anchor);
-
-    [
-      {ratio:0,label:"0",color:"#f5c451"},
-      {ratio:.786,label:"0.786",color:"#55c7ff"},
-      {ratio:1,label:"1",color:"#f5c451"}
-    ].forEach(level=>{
-      const price=b.price+(a.price-b.price)*level.ratio;
-      const y=state.candleSeries.priceToCoordinate(price);
-
-      if(!Number.isFinite(y))return;
-
-      const line=document.createElementNS(ns,"line");
-      line.setAttribute("x1",Math.min(x1,x2));
-      line.setAttribute("x2",width-4);
-      line.setAttribute("y1",y);
-      line.setAttribute("y2",y);
-      line.setAttribute("class","fib-level");
-      line.setAttribute("stroke",level.color);
-      fibSvg.appendChild(line);
-
-      const label=document.createElementNS(ns,"text");
-      label.setAttribute("x",width-9);
-      label.setAttribute("y",y-5);
-      label.setAttribute("text-anchor","end");
-      label.setAttribute("class","fib-label");
-      label.textContent=level.label+" · "+fmtPrice(price);
-      fibSvg.appendChild(label);
+```javascript
+  // بخش ۲ از ۴
+  async function openDB(){
+    return new Promise((resolve,reject)=>{
+      const request=indexedDB.open("xt-futures-chart",1);
+      request.onupgradeneeded=()=>{
+        const db=request.result;
+        if(!db.objectStoreNames.contains("candles")){
+          db.createObjectStore("candles",{keyPath:"key"});
+        }
+      };
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
     });
   }
 
-  chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+  async function cacheCandles(){
+    if(!state.db)return;
+    const key=`xtchart:${state.symbol}:${state.interval}:1y`;
+    return new Promise(resolve=>{
+      const tx=state.db.transaction("candles","readwrite");
+      tx.objectStore("candles").put({key,candles:state.candles,updated:Date.now()});
+      tx.oncomplete=resolve;
+      tx.onerror=resolve;
+    });
+  }
+
+  async function readCache(){
+    if(!state.db)return null;
+    const key=`xtchart:${state.symbol}:${state.interval}:1y`;
+    return new Promise(resolve=>{
+      const tx=state.db.transaction("candles","readonly");
+      const req=tx.objectStore("candles").get(key);
+      req.onsuccess=()=>resolve(req.result?.candles||null);
+      req.onerror=()=>resolve(null);
+    });
+  }
+
+  async function fetchKlines(startTime,endTime){
+    const url=new URL(API+"/q/kline");
+    url.searchParams.set("symbol",state.symbol);
+    url.searchParams.set("interval",state.interval);
+    if(startTime)url.searchParams.set("from",String(startTime));
+    if(endTime)url.searchParams.set("to",String(endTime));
+
+    const response=await fetch(url.toString());
+    if(!response.ok)throw new Error(`HTTP ${response.status}`);
+    const json=await response.json();
+
+    const rows=Array.isArray(json)?json:
+      json?.result?.data||json?.result?.list||json?.data||json?.list||[];
+
+    if(!Array.isArray(rows))throw new Error("Invalid kline response");
+
+    return rows.map(normalizeKline)
+      .filter(c=>c.time&&Number.isFinite(c.open)&&Number.isFinite(c.high)&&
+        Number.isFinite(c.low)&&Number.isFinite(c.close))
+      .sort((a,b)=>a.time-b.time);
+  }
+
+  async function loadYear(){
+    if(state.loading)return;
+    state.loading=true;
+    showLoading(true);
+    setStatus("در حال دریافت اطلاعات...","loading");
+
+    try{
+      const cached=await readCache();
+      if(cached?.length){
+        state.candles=cached;
+        renderCandles();
+      }
+
+      const now=Math.floor(Date.now()/1000);
+      const yearAgo=now-365*24*60*60;
+      const interval=INTERVAL_MS[state.interval]/1000;
+      const chunkSeconds=30*24*60*60;
+      const all=[];
+
+      for(let from=yearAgo;from<now;from+=chunkSeconds){
+        const to=Math.min(from+chunkSeconds,now);
+        const part=await fetchKlines(from,to);
+        all.push(...part);
+      }
+
+      const unique=new Map();
+      all.forEach(c=>unique.set(c.time,c));
+      state.candles=[...unique.values()].sort((a,b)=>a.time-b.time);
+
+      if(!state.candles.length)throw new Error("No candle data");
+
+      await cacheCandles();
+      renderCandles();
+      setStatus("متصل · اطلاعات به‌روز شد","connected");
+    }catch(error){
+      console.error("Load history error:",error);
+      if(!state.candles.length){
+        setStatus("خطا در دریافت اطلاعات","error");
+      }else{
+        setStatus("اطلاعات ذخیره‌شده نمایش داده می‌شود","warning");
+      }
+    }finally{
+      state.loading=false;
+      showLoading(false);
+    }
+  }
+
+  function calculateEMA(candles,period=20){
+    if(candles.length<period)return [];
+    const multiplier=2/(period+1);
+    let ema=candles.slice(0,period).reduce((sum,c)=>sum+c.close,0)/period;
+    const result=[];
+    for(let i=period-1;i<candles.length;i++){
+      if(i===period-1){
+        result.push({time:candles[i].time,value:ema});
+      }else{
+        ema=(candles[i].close-ema)*multiplier+ema;
+        result.push({time:candles[i].time,value:ema});
+      }
+    }
+    return result;
+  }
+
+  function calculateSMMA(candles,period=20){
+    if(candles.length<period)return [];
+    let smma=candles.slice(0,period).reduce((sum,c)=>sum+c.close,0)/period;
+    const result=[{time:candles[period-1].time,value:smma}];
+    for(let i=period;i<candles.length;i++){
+      smma=(smma*(period-1)+candles[i].close)/period;
+      result.push({time:candles[i].time,value:smma});
+    }
+    return result;
+  }
+
+  function updateIndicators(){
+    const ema=calculateEMA(state.candles);
+    const smma=calculateSMMA(state.candles);
+    state.emaSeries.setData(ema);
+    state.smmaSeries.setData(smma);
+    state.emaLast=ema.at(-1)?.value??null;
+    state.smmaLast=smma.at(-1)?.value??null;
+  }
+
+  function renderCandles(){
+    if(!state.candles.length)return;
+
+    state.candleSeries.setData(state.candles.map(c=>({
+      time:c.time,open:c.open,high:c.high,low:c.low,close:c.close
+    })));
+
+    state.volumeSeries.setData(state.candles.map(c=>({
+      time:c.time,value:c.volume,
+      color:c.close>=c.open?"rgba(32,201,151,.35)":"rgba(240,101,101,.35)"
+    })));
+
+    updateIndicators();
+    addSessionMarkers();
+    chart.timeScale().fitContent();
+    updatePositionLines();
+    renderFib();
+  }
+
+  function addSessionMarkers(){
+    if(!state.candles.length)return;
+
+    const markers=[];
+    const seen=new Set();
+
+    state.candles.forEach(c=>{
+      const date=new Date(c.time*1000);
+      const utcHour=date.getUTCHours();
+      const utcMinute=date.getUTCMinutes();
+      const minuteOfDay=utcHour*60+utcMinute;
+
+      // Session start/end markers only; no session high/low horizontal lines.
+      const sessions=[
+        {name:"Tokyo",start:0,end:9*60},
+        {name:"London",start:8*60,end:17*60},
+        {name:"New York",start:13*60,end:22*60}
+      ];
+
+      sessions.forEach(session=>{
+        const startKey=`${date.toISOString().slice(0,10)}-${session.name}-start`;
+        const endKey=`${date.toISOString().slice(0,10)}-${session.name}-end`;
+
+        if(minuteOfDay===session.start&&!seen.has(startKey)){
+          seen.add(startKey);
+          markers.push({
+            time:c.time,position:"belowBar",color:"#55c7ff",
+            shape:"arrowUp",text:session.name+" شروع"
+          });
+        }
+
+        if(minuteOfDay===session.end&&!seen.has(endKey)){
+          seen.add(endKey);
+          markers.push({
+            time:c.time,position:"aboveBar",color:"#f5c451",
+            shape:"arrowDown",text:session.name+" پایان"
+          });
+        }
+      });
+    });
+
+    markers.sort((a,b)=>a.time-b.time);
+    state.candleSeries.setMarkers(markers);
+  }
+
+  function updatePositionLines(){
+    const entry=Number($("entryInput").value);
+    const stop=Number($("stopInput").value);
+    const target=Number($("targetInput").value);
+
+    if(state.entryLine){
+      state.candleSeries.removePriceLine(state.entryLine);
+      state.entryLine=null;
+    }
+    if(state.stopLine){
+      state.candleSeries.removePriceLine(state.stopLine);
+      state.stopLine=null;
+    }
+    if(state.targetLine){
+      state.candleSeries.removePriceLine(state.targetLine);
+      state.targetLine=null;
+    }
+
+    if(!Number.isFinite(entry)||entry<=0){
+      positionStopDragHandle();
+      positionTargetDragHandle();
+      return;
+    }
+
+    state.entryLine=state.candleSeries.createPriceLine({
+      price:entry,color:"#55c7ff",lineWidth:2,lineStyle:LightweightCharts.LineStyle.Solid,
+      axisLabelVisible:true,title:"ENTRY"
+    });
+
+    if(Number.isFinite(stop)&&stop>0){
+      state.stopLine=state.candleSeries.createPriceLine({
+        price:stop,color:"#f06565",lineWidth:2,lineStyle:LightweightCharts.LineStyle.Solid,
+        axisLabelVisible:true,title:"STOP"
+      });
+    }
+
+    if(Number.isFinite(target)&&target>0){
+      state.targetLine=state.candleSeries.createPriceLine({
+        price:target,color:"#20c997",lineWidth:2,lineStyle:LightweightCharts.LineStyle.Solid,
+        axisLabelVisible:true,title:"TARGET"
+      });
+    }
+
     positionStopDragHandle();
     positionTargetDragHandle();
-    renderFib();
-    renderNy4hLevels();
-  });
-
-  chart.priceScale("volume").applyOptions({scaleMargins:{top:0.82,bottom:0},visible:false});
-
-  new ResizeObserver(() => {
-    chart.applyOptions({width:chartEl.clientWidth,height:chartEl.clientHeight});
-    positionStopDragHandle();
-    positionTargetDragHandle();
-    renderFib();
-    renderNy4hLevels();
-  }).observe(chartEl);
-
-  function setStatus(message,kind="") {
-    $("connectionText").textContent=message;
-    $("connectionDot").parentElement.className="connection "+kind;
   }
 
-  function showLoading(show) {
-    $("loadingOverlay").classList.toggle("hidden",!show);
-    $("loadYearBtn").disabled=show;
-  }
+  function calculatePosition(){
+    const entry=Number($("entryInput").value);
+    const stop=Number($("stopInput").value);
+    const target=Number($("targetInput").value);
+    const balance=Number($("balanceInput")?.value||200);
+    const riskPercent=Number($("riskInput")?.value||3.5);
 
-  function fmtPrice(v) {
-    if(!Number.isFinite(v)) return "—";
-    return v.toLocaleString("en-US",{maximumFractionDigits:v<1?6:2});
-  }
+    if(!Number.isFinite(entry)||entry<=0||
+       !Number.isFinite(stop)||stop<=0||
+       !Number.isFinite(target)||target<=0||
+       !Number.isFinite(balance)||balance<=0){
+      $("positionResult").textContent="اطلاعات ورود، استاپ و موجودی را بررسی کن.";
+      return;
+    }
 
-  function secTime(raw) {
-    const n=Number(raw); if(!Number.isFinite(n)) return 0;
-    return n>1e12?Math.floor(n/1000):Math.floor(n);
-  }
+    const distance=Math.abs(entry-stop);
+    const stopPercent=distance/entry*100;
+    const targetPercent=Math.abs(target-entry)/entry*100;
+    const rr=distance>0?Math.abs(target-entry)/distance:0;
+    const riskAmount=balance*riskPercent/100;
+    const quantity=distance>0?riskAmount/distance:0;
+    const notional=quantity*entry;
+    const leverage=balance>0?notional/balance:0;
+    const profit=quantity*Math.abs(target-entry);
 
-  function normalizeKline(row) {
-    if(Array.isArray(row)) return {time:secTime(row[0]),open:+row[1],high:+row[2],low:+row[3],close:+row[4],volume:+row[5]||0};
-    return {time:secTime(row.t??row.time??row.timestamp),open:+row.o,high:+row.h,low:+row.l,close:+row.c,volume:+(row.a??row.volume??0)};
-  }
-
-  function extractRows(json) {
+    $("positionResult").innerHTML=`
+      <div class="result-grid">
+        <div><span>فاصله استاپ</span><strong>${stopPercent.toFixed(3)}%</strong></div>
+        <div><span>فاصله تارگت</span><strong>${targetPercent.toFixed(3)}%</strong></div>
+        <div><span>ریسک دلاری</span><strong>$${riskAmount.toFixed(2)}</strong></div>
+        <div><span>سود احتمالی</span><strong>$${profit.toFixed(2)}</strong></div>
+        <div><span>حجم پوزیشن</span><strong>$${notional.toFixed(2)}</strong></div>
+        <div><span>اهرم تقریبی</span><strong>${leverage.toFixed(2)}x</strong></div>
+        <div><span>ریسک به ریوارد</span><strong>${rr.toFixed(2)}R</strong></div>
+      </div>`;
+  }  function extractRows(json) {
     const r=json?.result??json?.data??json;
     if(Array.isArray(r)) return r;
     if(Array.isArray(r?.items)) return r.items;
@@ -683,7 +589,6 @@
     updatePositionLines();
     addSessionMarkers();
 
-    renderNy4hLevels();
 
     const last=state.candles[state.candles.length-1];
 
@@ -720,113 +625,6 @@
     }
 
     return Math.floor(guess/1000);
-  }
-
-  function ny4hCacheKey(){
-    return `xtchart:${state.symbol}:4h:ny-levels-v1`;
-  }
-
-  async function readNy4hCache(){
-    try{
-      const db=await openDB();
-      return await new Promise(resolve=>{
-        const req=db.transaction("candles").objectStore("candles").get(ny4hCacheKey());
-        req.onsuccess=()=>resolve(Array.isArray(req.result)?req.result:[]);
-        req.onerror=()=>resolve([]);
-      });
-    }catch{return [];}
-  }
-
-  async function writeNy4hCache(rows){
-    try{
-      const db=await openDB();
-      await new Promise(resolve=>{
-        const tx=db.transaction("candles","readwrite");
-        tx.objectStore("candles").put(rows,ny4hCacheKey());
-        tx.oncomplete=resolve; tx.onerror=resolve; tx.onabort=resolve;
-      });
-    }catch(e){console.warn("NY 4h cache write failed",e);}
-  }
-
-  function renderNy4hLevels(){
-    const width=chartEl.clientWidth,height=chartEl.clientHeight,dpr=window.devicePixelRatio||1;
-    if(!width||!height)return;
-    const pw=Math.round(width*dpr),ph=Math.round(height*dpr);
-    if(ny4hCanvas.width!==pw||ny4hCanvas.height!==ph){
-      ny4hCanvas.width=pw; ny4hCanvas.height=ph;
-      ny4hCanvas.style.width=width+"px"; ny4hCanvas.style.height=height+"px";
-    }
-    ny4hCtx.setTransform(dpr,0,0,dpr,0,0);
-    ny4hCtx.clearRect(0,0,width,height);
-    if(!ny4hLevels.length)return;
-    const plotWidth=chart.timeScale().width()||Math.max(0,width-60);
-    const visible=chart.timeScale().getVisibleRange();
-    if(!visible)return;
-    ny4hCtx.lineWidth=1.5;
-    ny4hCtx.setLineDash([]);
-    for(const level of ny4hLevels){
-      const lineStart=level.endTime;
-      const lineEnd=level.endTime+86400;
-      if(lineEnd<visible.from||lineStart>visible.to)continue;
-      const sx=chart.timeScale().timeToCoordinate(lineStart);
-      const ex=chart.timeScale().timeToCoordinate(lineEnd);
-      const x1=Math.max(0,Number.isFinite(sx)?sx:0);
-      const x2=Math.min(plotWidth,Number.isFinite(ex)?ex:plotWidth);
-      if(x2<=0||x1>=plotWidth||x2<=x1)continue;
-      const hy=state.candleSeries.priceToCoordinate(level.high);
-      const ly=state.candleSeries.priceToCoordinate(level.low);
-      if(Number.isFinite(hy)){
-        ny4hCtx.beginPath(); ny4hCtx.strokeStyle="#e4b34f";
-        ny4hCtx.moveTo(x1,hy); ny4hCtx.lineTo(x2,hy); ny4hCtx.stroke();
-      }
-      if(Number.isFinite(ly)){
-        ny4hCtx.beginPath(); ny4hCtx.strokeStyle="#55c7ff";
-        ny4hCtx.moveTo(x1,ly); ny4hCtx.lineTo(x2,ly); ny4hCtx.stroke();
-      }
-    }
-  }
-
-  async function loadNy4hLevels(){
-    const token=++ny4hLoadToken;
-    const symbol=state.symbol;
-    try{
-      let rows=await readNy4hCache();
-      if(token!==ny4hLoadToken||symbol!==state.symbol)return;
-      const minTime=Math.floor((Date.now()-365*86400000)/1000);
-      rows=rows.filter(c=>c.time>=minTime).sort((a,b)=>a.time-b.time);
-      if(rows.length){
-        ny4hLevels=rows.filter(c=>{
-          const closeTime=c.time+14400;
-          const d=new Date(closeTime*1000);
-          return d.getUTCHours()===8&&d.getUTCMinutes()===0&&closeTime<=Math.floor(Date.now()/1000);
-        }).map(c=>({endTime:c.time+14400,high:c.high,low:c.low}));
-        renderNy4hLevels();
-      }      let endMs=Date.now(),page=0,oldestSeen=Infinity;
-      let all=rows.slice();
-      while(page<3){
-        const batch=await fetchKlines(symbol,"4h",endMs,1500);
-        if(token!==ny4hLoadToken||symbol!==state.symbol)return;
-        if(!batch.length)break;
-        const sorted=batch.sort((a,b)=>a.time-b.time);
-        const oldest=sorted[0].time;
-        if(oldest>=oldestSeen)break;
-        oldestSeen=oldest;
-        const nowSec=Math.floor(Date.now()/1000);
-        all=mergeCandles(all,sorted).filter(c=>c.time>=minTime&&c.time+14400<=nowSec);
-        if(oldest<=minTime||batch.length<1500)break;
-        endMs=oldest*1000-1; page++;
-        await new Promise(r=>setTimeout(r,120));
-      }
-      all=all.filter(c=>c.time+14400<=Math.floor(Date.now()/1000)).sort((a,b)=>a.time-b.time);
-      await writeNy4hCache(all);
-      if(token!==ny4hLoadToken||symbol!==state.symbol)return;
-      ny4hLevels=all.filter(c=>{
-        const closeTime=c.time+14400;
-        const d=new Date(closeTime*1000);
-        return d.getUTCHours()===8&&d.getUTCMinutes()===0;
-      }).map(c=>({endTime:c.time+14400,high:c.high,low:c.low}));
-      renderNy4hLevels();
-    }catch(e){console.warn("NY 4h levels unavailable",e);}
   }
 
   // Session markers: keep only session start and end markers.
@@ -926,9 +724,7 @@
         finalMarkers
       );
     }
-  }
-
-  function connectLive(){
+  }  function connectLive(){
     if(state.socket){
       try{state.socket.close();}catch{}
     }
@@ -1172,7 +968,7 @@
     updatePositionLines();
   }
 
-  // Position defaults: stop distance 0.34% from entry and target at 3R.
+  // Position defaults: stop distance 0.804% from entry and target at 2.2R.
   function measureAtPrice(entry, selectedCandleTime){
     const selectedTime=typeof selectedCandleTime==="number"
       ? Math.floor(selectedCandleTime)
@@ -1219,7 +1015,7 @@
 
     const candleDate=new Date(selectedTime*1000).toLocaleString("fa-IR");
     $("dataStatus").textContent=
-      `ورود روی کندل ${candleDate} · فاصله استاپ ${POSITION_STOP_PERCENT.toFixed(2)}٪ · تارگت ${POSITION_RR}R`;
+      `ورود روی کندل ${candleDate} · فاصله استاپ ${POSITION_STOP_PERCENT.toFixed(3)}٪ · تارگت ${POSITION_RR}R`;
 
     return true;
   }
@@ -1227,8 +1023,7 @@
   // Compound calculator: fixed RR 2.0, no exchange fees.
   const COMPOUND_KEY = "xt-chart-compound-v1";
 
-  let compound = {
-    initial:200,
+  let compound = {    initial:200,
     risk:3.5,
     rr:2,
     stop:1.01,
@@ -1437,9 +1232,6 @@
     $("chartSubtitle").textContent=`${state.symbol.toUpperCase()} · ${state.interval} · XT Futures`;
 
     state.candles=[];
-    ny4hLoadToken++;
-    ny4hLevels=[];
-    ny4hCtx.clearRect(0,0,ny4hCanvas.width,ny4hCanvas.height);
 
     if(state.markers){
       state.markers.setMarkers([]);
@@ -1464,7 +1256,6 @@
 
     loadTicker();
     connectLive();
-    loadNy4hLevels();
     loadOneYear();
   }
 

@@ -205,27 +205,21 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
   right: 58px;
   transform: translateY(-50%);
   z-index: 20;
-
   display: flex;
   align-items: center;
   justify-content: center;
-
   width: 58px;
   height: 30px;
-
   color: #fff;
   background: #b93838;
   border: 2px solid #ff8585;
   border-radius: 7px;
-
   font-size: 12px;
   font-weight: 800;
-
   cursor: ns-resize;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-
   box-shadow: 0 2px 12px #0009;
 }
 
@@ -253,6 +247,7 @@ footer{text-align:center;color:#6f819b;font-size:10px;padding:5px}
     height: 32px;
   }
 }
+
 /* Fibonacci overlay */
 #chart {
   position: relative;

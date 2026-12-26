@@ -10,7 +10,7 @@
 
   const state = {
     symbol:"btc_usdt", interval:"5m", candles:[], direction:"long", socket:null,
-    reconnectTimer:null, pingTimer:null, candleSeries:null, volumeSeries:null,
+    reconnectTimer:null, pingTimer:null, wsConnectTimer:null, wsGeneration:0, candleSeries:null, volumeSeries:null,
     emaSeries:null, emaLast:null, smmaSeries:null, smmaLast:null, smmaPrevious:null,
     entryLine:null, stopLine:null, targetLine:null,
     markers:null, db:null, loading:false, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
@@ -557,7 +557,11 @@
       const last=new Date(rows[rows.length-1].time*1000).toLocaleDateString();
 
       $("dataStatus").textContent=`${rows.length.toLocaleString()} کندل ذخیره‌شده · ${first} تا ${last}`;
-      setStatus("اتصال زنده برقرار · تاریخچه ذخیره شده","connected");
+      if(state.socket && state.socket.readyState === WebSocket.OPEN){
+        setStatus("اتصال زنده برقرار · تاریخچه ذخیره شده", "connected");
+      }else{
+        setStatus("تاریخچه دریافت شد؛ اتصال زنده در حال برقراری است", "");
+      }
 
     }catch(e){
       console.error("History error",e);
@@ -809,60 +813,99 @@
   }
 
   function connectLive(){
-    if(state.socket){
-      try{state.socket.close();}catch{}
-    }
+    // Invalidate callbacks from any previous socket before closing it.
+    state.wsGeneration += 1;
+    const generation = state.wsGeneration;
 
     clearInterval(state.pingTimer);
     clearTimeout(state.reconnectTimer);
+    clearTimeout(state.wsConnectTimer);
+
+    if(state.socket){
+      const previous = state.socket;
+      state.socket = null;
+      try{ previous.close(1000, "symbol or connection changed"); }catch{}
+    }
+
     setStatus("در حال اتصال زنده به XT…");
 
-    const ws=new WebSocket(WS_URL);
-    state.socket=ws;
+    let ws;
+    try{
+      ws = new WebSocket(WS_URL);
+      state.socket = ws;
+    }catch(error){
+      console.error("WebSocket could not be created", error);
+      setStatus("ساخت اتصال زنده ناموفق بود؛ تلاش مجدد…", "error");
+      state.reconnectTimer = setTimeout(connectLive, 5000);
+      return;
+    }
+
+    // Do not leave the UI stuck on “connecting” indefinitely.
+    state.wsConnectTimer = setTimeout(()=>{
+      if(generation !== state.wsGeneration) return;
+      if(ws.readyState !== WebSocket.OPEN){
+        setStatus("پاسخی از سرور زنده XT نرسید؛ تلاش مجدد…", "error");
+        try{ws.close();}catch{}
+      }
+    }, 12000);
 
     ws.onopen=()=>{
-      setStatus("اتصال زنده برقرار","connected");
+      if(generation !== state.wsGeneration) return;
+      clearTimeout(state.wsConnectTimer);
+      setStatus("اتصال زنده برقرار", "connected");
 
-      ws.send(JSON.stringify({
-        method:"SUBSCRIBE",
-        params:[`trade@${state.symbol}`],
-        id:"xt-chart"
-      }));
+      try{
+        ws.send(JSON.stringify({
+          method:"SUBSCRIBE",
+          params:[`trade@${state.symbol}`],
+          id:"xt-chart"
+        }));
+      }catch(error){
+        console.error("XT subscription failed", error);
+        setStatus("اتصال برقرار شد اما عضویت در معاملات ناموفق بود", "error");
+      }
 
       state.pingTimer=setInterval(()=>{
-        if(ws.readyState===WebSocket.OPEN)ws.send("ping");
-      },20000);
+        if(generation === state.wsGeneration && ws.readyState === WebSocket.OPEN){
+          try{ws.send("ping");}catch(error){console.warn("XT ping failed",error);}
+        }
+      }, 20000);
     };
 
     ws.onmessage=event=>{
-      if(event.data==="pong"||event.data==="ping")return;
+      if(generation !== state.wsGeneration) return;
+      if(event.data === "pong" || event.data === "ping") return;
 
       try{
         const msg=JSON.parse(event.data);
-        const topic=String(msg.topic||msg.event||"");
+        const topic=String(msg.topic || msg.event || msg.data?.topic || "");
+        if(!topic.startsWith("trade@") && topic !== "trade") return;
 
-        if(!topic.startsWith("trade@")&&topic!=="trade")return;
+        // XT trade payloads may expose amount as “a” or “q”.
+        const payload=Array.isArray(msg.data) ? msg.data[0] : (msg.data || {});
+        const price=Number(payload.p ?? payload.price);
+        const qty=Number(payload.a ?? payload.q ?? payload.v ?? payload.amount ?? 0);
+        const time=secTime(payload.t ?? payload.time ?? Date.now());
 
-        const d=msg.data||{};
-        const price=Number(d.p);
-        const qty=Number(d.q||0);
-        const time=secTime(d.t||Date.now());
-
-        if(!Number.isFinite(price)||price<=0)return;
-
-        updateLiveCandle(price,qty,time);
-
-      }catch(e){
-        console.debug("WS message skipped",e);
+        if(!Number.isFinite(price) || price <= 0) return;
+        updateLiveCandle(price, Number.isFinite(qty) ? qty : 0, time);
+      }catch(error){
+        console.debug("XT WebSocket message skipped", error);
       }
     };
 
-    ws.onerror=()=>setStatus("خطای اتصال زنده","error");
+    ws.onerror=error=>{
+      if(generation !== state.wsGeneration) return;
+      console.warn("XT WebSocket error", error);
+      setStatus("خطای ارتباط زنده با XT؛ در حال تلاش مجدد…", "error");
+    };
 
-    ws.onclose=()=>{
-      setStatus("اتصال قطع شد؛ تلاش مجدد…","error");
+    ws.onclose=event=>{
+      if(generation !== state.wsGeneration) return;
+      clearTimeout(state.wsConnectTimer);
       clearInterval(state.pingTimer);
-      state.reconnectTimer=setTimeout(connectLive,3000);
+      setStatus(`اتصال زنده قطع شد (${event.code || "بدون کد"})؛ تلاش مجدد…`, "error");
+      state.reconnectTimer=setTimeout(connectLive, 4000);
     };
   }
 
@@ -965,6 +1008,9 @@
       if(!res.ok)throw new Error("Ticker HTTP "+res.status);
 
       const json=await res.json();
+      if(json.returnCode !== undefined && Number(json.returnCode) !== 0){
+        throw new Error(json.msgInfo || json.error?.msg || "XT ticker API error");
+      }
       const d=json.result||json.data||{};
       const last=Number(d.c);
       const open=Number(d.o);

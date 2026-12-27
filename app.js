@@ -13,7 +13,7 @@
     reconnectTimer:null, pingTimer:null, wsConnectTimer:null, wsGeneration:0, candleSeries:null, volumeSeries:null,
     emaSeries:null, emaLast:null, smmaSeries:null, smmaLast:null, smmaPrevious:null,
     entryLine:null, stopLine:null, targetLine:null,
-    markers:null, db:null, loading:false, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
+    markers:null, db:null, loading:false, historyGeneration:0, toolMode:null, fibPoints:[], fibSvg:null, wins:0, losses:0
   };
 
   const chartEl = $("chart");
@@ -414,8 +414,9 @@
     }
   }
 
-  function cacheKey(){
-    return `xtchart:${state.symbol}:${state.interval}:1y`;
+  // هر نماد و تایم‌فریم کلید کش مستقل دارد.
+  function cacheKey(symbol=state.symbol,interval=state.interval){
+    return `xtchart:${symbol}:${interval}:1y`;
   }
 
   function openDB(){
@@ -438,12 +439,12 @@
     });
   }
 
-  async function readCache(){
+  async function readCache(key=cacheKey()){
     try{
       const db=await openDB();
 
       return await new Promise(resolve=>{
-        const req=db.transaction("candles").objectStore("candles").get(cacheKey());
+        const req=db.transaction("candles").objectStore("candles").get(key);
         req.onsuccess=()=>resolve(Array.isArray(req.result)?req.result:[]);
         req.onerror=()=>resolve([]);
       });
@@ -454,13 +455,13 @@
     }
   }
 
-  async function writeCache(rows){
+  async function writeCache(rows,key=cacheKey()){
     try{
       const db=await openDB();
 
       await new Promise(resolve=>{
         const tx=db.transaction("candles","readwrite");
-        tx.objectStore("candles").put(rows,cacheKey());
+        tx.objectStore("candles").put(rows,key);
         tx.oncomplete=resolve;
         tx.onerror=resolve;
         tx.onabort=resolve;
@@ -477,16 +478,24 @@
     return [...map.values()].sort((x,y)=>x.time-y.time);
   }
 
+  // جلوگیری از تداخل درخواست‌های تاریخچه پس از تغییر تایم‌فریم یا نماد.
   async function loadOneYear(){
-    if(state.loading)return;
+    const generation=++state.historyGeneration;
+    const symbol=state.symbol;
+    const interval=state.interval;
+    const key=cacheKey(symbol,interval);
+    const isCurrent=()=>generation===state.historyGeneration &&
+      symbol===state.symbol && interval===state.interval;
 
     state.loading=true;
     showLoading(true);
 
     try{
-      let rows=await readCache();
+      let rows=await readCache(key);
+      if(!isCurrent())return;
+
       const yearStart=Math.floor((Date.now()-365*86400000)/1000);
-      const step=INTERVAL_MS[state.interval];
+      const step=INTERVAL_MS[interval];
       const maxPages=Math.min(Math.ceil(365*86400000/(step*1500))+8,500);
       rows=rows.filter(c=>c.time>=yearStart).sort((a,b)=>a.time-b.time);
 
@@ -502,75 +511,80 @@
       let endMs=Date.now(),page=0,oldestSeen=Infinity;
 
       while(page<maxPages){
-        const batch=await fetchKlines(state.symbol,state.interval,endMs,1500);
+        if(!isCurrent())return;
+        const batch=await fetchKlines(symbol,interval,endMs,1500);
+        if(!isCurrent())return;
         if(!batch.length)break;
 
         const sorted=batch.sort((a,b)=>a.time-b.time);
         const oldest=sorted[0].time;
-
         if(oldest>=oldestSeen)break;
         oldestSeen=oldest;
 
         rows=mergeCandles(rows,sorted).filter(c=>c.time>=yearStart);
         state.candles=rows;
-        await writeCache(rows);
+        await writeCache(rows,key);
+        if(!isCurrent())return;
 
         $("dataStatus").textContent=`به‌روزرسانی تاریخچه: ${rows.length.toLocaleString()} کندل · صفحه ${page+1}`;
-
         if((cachedNewest && oldest<=cachedNewest) || oldest<=yearStart || batch.length<1500)break;
 
         endMs=oldest*1000-1;
         page++;
         await new Promise(r=>setTimeout(r,180));
+        if(!isCurrent())return;
       }
 
       page=0;
-
       while(rows.length && rows[0].time>yearStart && page<maxPages){
+        if(!isCurrent())return;
         endMs=rows[0].time*1000-1;
-
-        const batch=await fetchKlines(state.symbol,state.interval,endMs,1500);
+        const batch=await fetchKlines(symbol,interval,endMs,1500);
+        if(!isCurrent())return;
         if(!batch.length)break;
 
         const sorted=batch.sort((a,b)=>a.time-b.time);
         const oldest=sorted[0].time;
-
         rows=mergeCandles(rows,sorted).filter(c=>c.time>=yearStart);
         state.candles=rows;
-        await writeCache(rows);
+        await writeCache(rows,key);
+        if(!isCurrent())return;
 
         $("dataStatus").textContent=`تکمیل تاریخچه: ${rows.length.toLocaleString()} کندل · صفحه ${page+1}`;
-
         if(oldest<=yearStart || batch.length<1500)break;
 
         page++;
         await new Promise(r=>setTimeout(r,180));
+        if(!isCurrent())return;
       }
 
+      if(!isCurrent())return;
       if(!rows.length)throw new Error("XT هیچ کندلی برنگرداند.");
 
       state.candles=rows;
-      await writeCache(rows);
+      await writeCache(rows,key);
+      if(!isCurrent())return;
       renderCandles();
 
       const first=new Date(rows[0].time*1000).toLocaleDateString();
       const last=new Date(rows[rows.length-1].time*1000).toLocaleDateString();
-
       $("dataStatus").textContent=`${rows.length.toLocaleString()} کندل ذخیره‌شده · ${first} تا ${last}`;
-      if(state.socket && state.socket.readyState === WebSocket.OPEN){
-        setStatus("اتصال زنده برقرار · تاریخچه ذخیره شده", "connected");
-      }else{
-        setStatus("تاریخچه دریافت شد؛ اتصال زنده در حال برقراری است", "");
-      }
 
+      if(state.socket && state.socket.readyState===WebSocket.OPEN){
+        setStatus("اتصال زنده برقرار · تاریخچه ذخیره شده","connected");
+      }else{
+        setStatus("تاریخچه دریافت شد؛ اتصال زنده در حال برقراری است","");
+      }
     }catch(e){
+      if(!isCurrent())return;
       console.error("History error",e);
       $("dataStatus").textContent="خطا در دریافت: "+e.message;
       if(!state.candles.length)setStatus("خطا در دریافت تاریخچه","error");
-
     }finally{
-      state.loading=false;
-      showLoading(false);
+      if(isCurrent()){
+        state.loading=false;
+        showLoading(false);
+      }
     }
   }
 
@@ -1358,6 +1372,9 @@
   }
 
   function updateSymbol(){
+    // هر درخواست تاریخچه قبلی را باطل می‌کنیم.
+    state.historyGeneration++;
+
     state.symbol=$("symbolSelect").value;
     state.interval=$("intervalSelect").value;
 
